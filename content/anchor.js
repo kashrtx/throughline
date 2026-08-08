@@ -118,29 +118,56 @@
    * from the page is carried across.
    */
   function source(rec) {
-    const live = TL.store.orderedTurns(rec).filter((t) => t.u || t.m);
+    const stored = TL.store.orderedTurns(rec).filter((t) => t.u || t.m);
+    const page = (rec.page || []).filter((t) => t.u || t.m);
     const history = (rec.history || []).filter((t) => t.u || t.m);
+
     if (!history.length) {
-      return { turns: live, fromStart: !!rec.reachedStart, origin: 'live' };
+      return { turns: stored, fromStart: !!rec.reachedStart, origin: 'page', pending: 0 };
+    }
+    if (!page.length) {
+      return { turns: history, fromStart: !!rec.historyComplete, origin: 'history', pending: 0 };
     }
 
-    const known = new Set(history.map(signature));
-    const tail = [];
-    for (let i = live.length - 1; i >= 0 && tail.length < 80; i--) {
-      if (known.has(signature(live[i]))) break;
-      tail.unshift(live[i]);
+    // Where each exchange sits in the server's copy.
+    const at = new Map();
+    history.forEach((t, i) => at.set(signature(t), i));
+
+    // The page is a window on the end of the conversation, so find the last thing
+    // it shares with the server and line the two up there.
+    let pageAt = -1;
+    let histAt = -1;
+    for (let i = page.length - 1; i >= 0; i--) {
+      const found = at.get(signature(page[i]));
+      if (found !== undefined) {
+        pageAt = i;
+        histAt = found;
+        break;
+      }
     }
 
-    const turns = tail.length ? history.concat(tail) : history;
-    // If the page somehow knows more than this, trust the page.
-    if (turns.length < live.length) {
-      return { turns: live, fromStart: !!rec.reachedStart, origin: 'live' };
+    // Nothing in common: trust whichever knows more.
+    if (pageAt === -1) {
+      return page.length > history.length
+        ? { turns: page, fromStart: !!rec.reachedStart, origin: 'page', pending: page.length }
+        : { turns: history, fromStart: !!rec.historyComplete, origin: 'history', pending: 0 };
     }
+
+    // Everything after the shared point is laid over the server's copy rather than
+    // added to it. That distinction is the whole point: editing a message or
+    // regenerating a reply *replaces* an exchange, and treating those as new is
+    // what made the total creep past the real number.
+    const tail = page.slice(pageAt + 1);
+    const combined = history.slice(0, histAt + 1).concat(tail);
+    const turns = combined.length >= history.length ? combined : history;
+    const added = Math.max(0, turns.length - history.length);
+
     return {
       turns,
       fromStart: !!rec.historyComplete,
-      origin: tail.length ? 'history + page' : 'history',
-      pending: tail.length
+      origin: added ? 'history + page' : 'history',
+      pending: added,
+      replaced: Math.max(0, tail.length - added)
     };
   }
 
@@ -171,7 +198,14 @@
     const total = turns.length;
 
     let lastAnchorIndex = -1;
-    for (let i = 0; i < total; i++) if (carriesAnchor(turns[i])) lastAnchorIndex = i;
+    let anchors = 0;
+    const anchorsAt = [];
+    for (let i = 0; i < total; i++) {
+      if (!carriesAnchor(turns[i])) continue;
+      lastAnchorIndex = i;
+      anchors++;
+      anchorsAt.push(i + 1);
+    }
 
     let since;
     let basis;
@@ -194,11 +228,15 @@
       total,
       since,
       lastAnchorIndex,
+      anchors,
+      anchorsAt,
+      checkpoint: anchors + 1,
       basis,
       everAnchored: lastAnchorIndex >= 0 || typeof rec.anchoredTotal === 'number',
       fromStart: picked.fromStart,
       origin: picked.origin,
-      pending: picked.pending || 0
+      pending: picked.pending || 0,
+      replaced: picked.replaced || 0
     };
   }
 
@@ -241,6 +279,7 @@
     out.push(
       `<${names.root} format="throughline/1"` +
         ` chat="${attr(meta.title)}"` +
+        ` checkpoint="${meta.checkpoint}"` +
         ` exchanges="${shaped.length}"` +
         ` reaches-start="${meta.fromStart ? 'true' : 'false'}"` +
         ` written="${meta.written}">`
@@ -249,6 +288,7 @@
     out.push('<read-first>');
     out.push(GUIDANCE);
     out.push('');
+    out.push(`This is checkpoint ${meta.checkpoint} in this conversation.`);
     out.push(meta.fromStart ? COMPLETE_NOTE : PARTIAL_NOTE);
     if (meta.trimmedCount) {
       out.push('');
@@ -313,6 +353,7 @@
     out.push(GUIDANCE);
     out.push('');
     out.push('Chat: ' + meta.title);
+    out.push('Checkpoint: ' + meta.checkpoint);
     out.push('Exchanges in this log: ' + shaped.length);
     out.push('Written: ' + meta.writtenLocal);
     out.push(meta.fromStart ? COMPLETE_NOTE : PARTIAL_NOTE);
@@ -355,8 +396,12 @@
   function build(rec, settings, title) {
     const picked = source(rec);
     const shaped = fit(picked.turns, settings);
+    // Which checkpoint this is, counted from the anchors already in the chat, so
+    // the files sort and read in order and a missing one is obvious.
+    const checkpoint = picked.turns.filter(carriesAnchor).length + 1;
     const now = new Date();
     const meta = {
+      checkpoint,
       title: title || rec.title || 'Untitled chat',
       fromStart: picked.fromStart,
       trimmedCount: shaped.filter((t) => t.trimmed).length,
@@ -365,16 +410,25 @@
       writtenLocal: now.toLocaleString()
     };
     const text = settings.logFormat === 'plain' ? buildPlain(shaped, meta) : buildTagged(shaped, meta);
-    return { text, count: shaped.length, fromStart: picked.fromStart, origin: picked.origin };
+    return {
+      text,
+      count: shaped.length,
+      checkpoint,
+      fromStart: picked.fromStart,
+      origin: picked.origin,
+      pending: picked.pending || 0
+    };
   }
 
-  function fileName(rec, settings, title, count) {
-    return `${PREFIX}${slug(title || rec.title)}-${count}-exchanges.${settings.extension}`;
+  /** e.g. throughline-c04-royal-palace-67-exchanges.txt */
+  function fileName(rec, settings, title, count, checkpoint) {
+    const c = 'c' + String(checkpoint || 1).padStart(2, '0');
+    return `${PREFIX}${c}-${slug(title || rec.title)}-${count}-exchanges.${settings.extension}`;
   }
 
   function toFile(rec, settings, title) {
     const built = build(rec, settings, title);
-    const name = fileName(rec, settings, title, built.count);
+    const name = fileName(rec, settings, title, built.count, built.checkpoint);
     const type = settings.extension === 'md' ? 'text/markdown' : 'text/plain';
     return { ...built, file: new File([built.text], name, { type }), name };
   }

@@ -20,10 +20,12 @@
     charBudget: 400000,   // only consulted if trimming is switched on
     keepOpening: 10,      // establishing exchanges, protected from any squeeze
     keepVerbatim: 14,     // current scene, protected from any squeeze
-    maxConversations: 60
+    maxConversations: 60,
+    debug: true            // console logging, so it can be watched while it works
   };
 
   const key = (cid) => 'chat:' + cid;
+  const historyKey = (cid) => 'hist:' + cid;
 
   async function getSettings() {
     const got = await chrome.storage.local.get('settings');
@@ -38,23 +40,47 @@
   }
 
   function emptyRecord() {
-    return { order: [], turns: {}, anchoredAt: 0, anchoredOn: 0, title: '', seen: Date.now() };
+    return { order: [], turns: {}, page: [], anchoredAt: 0, anchoredOn: 0, title: '', seen: Date.now() };
   }
 
   async function loadChat(cid) {
-    const got = await chrome.storage.local.get(key(cid));
-    const rec = got[key(cid)];
-    if (!rec) return emptyRecord();
-    return { ...emptyRecord(), ...rec };
+    const got = await chrome.storage.local.get([key(cid), historyKey(cid)]);
+    const rec = { ...emptyRecord(), ...(got[key(cid)] || {}) };
+    const stored = got[historyKey(cid)];
+    if (stored) {
+      rec.history = stored.turns || [];
+      rec.historyComplete = !!stored.complete;
+      rec.historyAt = stored.at || 0;
+    }
+    return rec;
   }
 
+  /**
+   * Save the small, fast-changing part of the record.
+   *
+   * The server history is megabytes in a long chat and only changes when it is
+   * refetched, so it lives under its own key. Writing it on every message meant
+   * serialising the whole conversation each time someone spoke.
+   */
   async function saveChat(cid, rec) {
     rec.seen = Date.now();
-    await chrome.storage.local.set({ [key(cid)]: rec });
+    const live = { ...rec };
+    delete live.history;        // its own key
+    delete live.historyComplete;
+    delete live.historyAt;
+    delete live.page;           // re-read from the page within seconds anyway
+    delete live.changed;
+    await chrome.storage.local.set({ [key(cid)]: live });
+  }
+
+  async function saveHistory(cid, turns, complete) {
+    await chrome.storage.local.set({
+      [historyKey(cid)]: { turns, complete: !!complete, at: Date.now() }
+    });
   }
 
   async function dropChat(cid) {
-    await chrome.storage.local.remove(key(cid));
+    await chrome.storage.local.remove([key(cid), historyKey(cid)]);
   }
 
   /** Move a record captured before the URL had an id onto its real id. */
@@ -178,7 +204,7 @@
       .filter((k) => k.startsWith('chat:'))
       .map((k) => ({ k, seen: all[k].seen || 0 }))
       .sort((a, b) => b.seen - a.seen);
-    const stale = chats.slice(maxConversations).map((c) => c.k);
+    const stale = chats.slice(maxConversations).flatMap((c) => [c.k, c.k.replace(/^chat:/, 'hist:')]);
     if (stale.length) await chrome.storage.local.remove(stale);
   }
 
@@ -188,6 +214,7 @@
     setSettings,
     loadChat,
     saveChat,
+    saveHistory,
     dropChat,
     rename,
     mergeInto,

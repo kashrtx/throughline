@@ -11,6 +11,14 @@
   if (TL.started) return;
   TL.started = true;
 
+  // A logger is a convenience, never a dependency: if it isn't loaded, calls
+  // become no-ops rather than exceptions.
+  TL.log = TL.log || {
+    setEnabled() {}, info() {}, warn() {}, error() {},
+    start() {}, done() {}, since: () => 0, table() {}, get enabled() { return false; }
+  };
+
+
   const PENDING = '_pending';
   const SETTLE_MS = 1400;   // quiet period before we treat a reply as finished
   const SAVE_MS = 2000;
@@ -55,6 +63,7 @@
     } else {
       cid = id;
       rec = await TL.store.loadChat(id);
+      TL.log.info('chat opened', { id, kept: rec.order.length, history: (rec.history || []).length });
       // An empty chat we're seeing from scratch also starts at the beginning.
       if (!rec.order.length && !document.querySelectorAll(TL.dom.SEL.turn).length) {
         rec.reachedStart = true;
@@ -135,6 +144,13 @@
     const changed = merged.changed;
     delete merged.changed;
     merged.title = TL.dom.chatTitle();
+    // A snapshot of what the page shows right now, which is what the count is
+    // measured against. Edits and regenerations change this; the accumulated
+    // store cannot, which is why it drifted.
+    merged.page = seen.map((t) => {
+      const stored = merged.turns[t.id] || {};
+      return { u: stored.u || '', m: stored.m || '' };
+    });
     rec = merged;
     statsStale = true;
     // An empty composer means whatever we placed has been sent. That clears the
@@ -148,6 +164,11 @@
     if (changed) {
       dirty = true;
       TL.pill.beat();
+      const c = counts();
+      TL.log.info(
+        `recorded — ${c.logged} exchanges, ${c.since} since checkpoint`,
+        { source: c.origin, pageOnly: c.pending, onPage: seen.length }
+      );
       // A finished exchange is worth keeping even if the tab closes a second
       // later, so write it straight away. Mid-stream edits can wait.
       if (counts().logged > before) {
@@ -194,15 +215,20 @@
 
     historyBusy = true;
     try {
+      TL.log.start('history');
       const got = await TL.history.fetchAll(cid, report);
       if (got.ok && Array.isArray(got.turns) && got.turns.length) {
         historyTries = 0;
         rec.historyError = '';
+        TL.log.done('history',
+          `loaded whole chat from the server — ${got.turns.length} exchanges over ${got.pages} page(s)`,
+          { reachesStart: !!got.complete });
         rec.history = got.turns;
         rec.historyComplete = !!got.complete;
         rec.historyAt = Date.now();
-        dirty = true;
         statsStale = true;
+        await TL.store.saveHistory(cid, got.turns, got.complete);
+        dirty = true;
         await persist();
         paint();
         return { ok: true, count: got.turns.length, complete: !!got.complete };
@@ -210,6 +236,7 @@
       // Remember that it didn't work so the UI can be honest about coverage.
       rec.historyAt = Date.now();
       rec.historyError = got.reason || 'unavailable';
+      TL.log.warn('server history unavailable, using the page instead', rec.historyError);
       paint();
       // An existing chat is exactly the case that needs this to succeed, so
       // keep trying for a while — the page may still have been booting.
@@ -246,6 +273,11 @@
     // When a chat has never been anchored, `since` is its whole length — so a
     // chat that was already long when we arrived crosses the threshold on the
     // first look and gets its log straight away, with no special case needed.
+    const cov = TL.anchor.coverage(rec);
+    TL.log.info(
+      `checkpoint due — ${since} exchanges since the last one (every ${settings.every})`,
+      { total: cov.total, checkpointsFound: cov.anchors, atExchanges: cov.anchorsAt, basis: cov.basis }
+    );
     await placeAnchor({ automatic: true, reason: everAnchored ? 'due' : 'first' });
   }
 
@@ -284,6 +316,9 @@
         dirty = true;
         await persist();
         paint();
+        TL.log.info(`checkpoint ${built.checkpoint} on your next message`, {
+          file: built.name, exchanges: built.count, via: result.how, ms: result.ms
+        });
         if (result.how === 'already there') {
           TL.pill.say('<b>An anchor is already on your next message.</b> Type as normal and send.');
         } else TL.pill.say(
@@ -352,11 +387,11 @@
    */
   function watchDom() {
     const observer = new MutationObserver(() => tick());
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true
-    });
+    // Deliberately not watching characterData: a streaming reply changes text
+    // constantly and would fire this thousands of times for no benefit, since only
+    // finished exchanges are recorded. New turns arrive as nodes, and the poll
+    // below catches anything that changes in place.
+    observer.observe(document.body, { childList: true, subtree: true });
   }
 
   /**
@@ -374,21 +409,6 @@
       await readPage();
       await maybeAnchor();
     }, 3000);
-  }
-
-  /**
-   * A quiet re-check.
-   *
-   * Anchoring normally rides on page activity, but a long chat you have just
-   * opened and are only reading produces no activity at all — and that is
-   * exactly the chat that needs its log soonest. This costs nothing when
-   * there's nothing to do.
-   */
-  function watchClock() {
-    setInterval(() => {
-      if (!settings.enabled || attaching || backfilling) return;
-      maybeAnchor();
-    }, 8000);
   }
 
   function watchUrl() {
@@ -415,7 +435,10 @@
       switch (msg && msg.type) {
         case 'status': {
           const { logged, since, chars } = counts();
-          const picked = rec ? TL.anchor.source(rec) : { turns: [], fromStart: false, origin: 'live' };
+          const cov = rec
+            ? TL.anchor.coverage(rec)
+            : { turns: [], fromStart: false, origin: 'page', everAnchored: false, basis: 'never', checkpoint: 1 };
+          const picked = cov;
           reply({
             ok: true,
             onGemini: true,
@@ -424,8 +447,9 @@
             origin: picked.origin,
             historyError: (rec && rec.historyError) || '',
             historyBusy,
-            everAnchored: counts().everAnchored,
-            basis: counts().basis,
+            everAnchored: cov.everAnchored,
+            basis: cov.basis,
+            checkpoint: cov.checkpoint || 1,
             version: buildVersion(),
             hasChat: !!(rec && rec.order.length) || !!TL.dom.conversationId(),
             title: (rec && rec.title) || TL.dom.chatTitle(),
@@ -478,6 +502,7 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
     settings = { ...TL.store.DEFAULTS, ...changes.settings.newValue };
+    TL.log.setEnabled(settings.debug !== false);
     paint();
     if (settings.enabled) tick();
   });
@@ -497,13 +522,14 @@
 
   (async function start() {
     settings = await TL.store.getSettings();
+    TL.log.setEnabled(settings.debug !== false);
+    TL.log.info(`v${buildVersion()} watching this tab`, { every: settings.every, layout: settings.logFormat });
     TL.pill.onClick(() => placeAnchor({ automatic: false }));
     await switchChat();
     // A chat we've never seen needs its past before the first anchor fires.
     syncHistory({});
     watchDom();
     watchUrl();
-    watchClock();
     watchByPolling();
     await tidyStorageOccasionally();
     tick();

@@ -79,6 +79,24 @@
   // the history reader use it, and the spacing check looks for it.
   const ANCHOR_LABEL = 'memory anchor';
 
+  /**
+   * A cheap hash that samples across the whole turn.
+   *
+   * Hashing only the tail wasn't enough: a reply's last characters are footer
+   * chrome, so an edit inside the prose changed nothing we looked at. This reads
+   * about 120 characters spread over the text plus the very end, where a
+   * streaming reply grows.
+   */
+  function textHash(t) {
+    if (!t) return 0;
+    const n = t.length;
+    let h = n;
+    const step = Math.max(1, Math.floor(n / 96));
+    for (let i = 0; i < n; i += step) h = (h * 31 + t.charCodeAt(i)) | 0;
+    for (let i = Math.max(0, n - 24); i < n; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
+    return h;
+  }
+
   const first = (root, list) => {
     for (const s of list) {
       const found = root.querySelector(s);
@@ -129,7 +147,12 @@
     if (!last) return false;
     const model = last.querySelector(SEL.modelTurn);
     // A user turn with no reply yet means a response is on its way.
-    return !model || !model.textContent.trim();
+    if (!model || !model.textContent.trim()) return true;
+    // Gemini marks a finished reply's footer "complete"; mid-stream it doesn't.
+    // This is a far more dependable signal than hunting for a stop button.
+    const footer = model.querySelector('.response-footer');
+    if (footer && !footer.classList.contains('complete')) return true;
+    return false;
   }
 
   /** Drop interface furniture and anything only a screen reader should hear. */
@@ -213,9 +236,15 @@
       if (!id) return;
       const userEl = turn.querySelector(SEL.userTurn);
       const modelEl = turn.querySelector(SEL.modelTurn);
+      // Read each subtree's text once. Every `.textContent` call re-serialises the
+      // whole subtree, so asking for it twice per element doubled the cost of the
+      // hot path for nothing.
+      const userText = userEl ? userEl.textContent : '';
+      const modelText = modelEl ? modelEl.textContent : '';
+      // Length alone misses an edit that keeps the same length, so mix in a hash.
       const fp =
-        (userEl ? userEl.textContent.length : 0) * 8191 +
-        (modelEl ? modelEl.textContent.length : 0);
+        userText.length + ':' + modelText.length + ':' +
+        textHash(modelText) + ':' + textHash(userText);
 
       if (seen[id] === fp) {
         out.push({ id, fp, unchanged: true, user: '', model: '' });

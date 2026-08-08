@@ -12,6 +12,14 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  // A logger is a convenience, never a dependency: if it isn't loaded, calls
+  // become no-ops rather than exceptions.
+  TL.log = TL.log || {
+    setEnabled() {}, info() {}, warn() {}, error() {},
+    start() {}, done() {}, since: () => 0, table() {}, get enabled() { return false; }
+  };
+
+
   function transferFor(file) {
     const dt = new DataTransfer();
     dt.items.add(file);
@@ -54,14 +62,39 @@
     return false;
   }
 
+  /**
+   * Order the page's file inputs by how likely each is to be the composer's.
+   *
+   * Gemini has several. Trying them blindly and waiting seconds on each is where
+   * the delay came from, so the best guess goes first and gets the real wait
+   * while the rest get a quick probe.
+   */
+  function rankedInputs() {
+    const region = TL.dom.composerRegion();
+    return Array.from(document.querySelectorAll('input[type="file"]'))
+      .map((input) => {
+        const accept = (input.getAttribute('accept') || '').toLowerCase();
+        let score = 0;
+        if (region && region.contains(input)) score += 5;
+        if (!accept) score += 2;
+        else if (/text|plain|\.txt|\*/.test(accept)) score += 3;
+        if (input.multiple) score += 1;
+        return { input, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3)
+      .map((x) => x.input);
+  }
+
   async function viaFileInput(file, before) {
-    const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
-    for (const input of inputs) {
+    const inputs = rankedInputs();
+    for (let i = 0; i < inputs.length; i++) {
       try {
+        const input = inputs[i];
         input.files = transferFor(file).files;
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
-        if (await grew(before, 4000)) return 'file input';
+        if (await grew(before, i === 0 ? 2500 : 400)) return 'file input';
       } catch (_) {
         /* some inputs refuse assignment; move on */
       }
@@ -70,14 +103,14 @@
   }
 
   async function viaDrop(file, before) {
-    for (const zone of TL.dom.dropTargets()) {
+    for (const zone of TL.dom.dropTargets().slice(0, 4)) {
       const dt = transferFor(file);
       const opts = { bubbles: true, cancelable: true, composed: true, dataTransfer: dt };
       try {
         zone.dispatchEvent(new DragEvent('dragenter', opts));
         zone.dispatchEvent(new DragEvent('dragover', opts));
         zone.dispatchEvent(new DragEvent('drop', opts));
-        if (await grew(before, 3000)) return 'drop';
+        if (await grew(before, 700)) return 'drop';
       } catch (_) {
         /* fall through */
       }
@@ -99,7 +132,7 @@
             clipboardData: transferFor(file)
           })
         );
-        if (await grew(before, 3000)) return 'paste';
+        if (await grew(before, 700)) return 'paste';
       } catch (_) {
         /* fall through */
       }
@@ -129,7 +162,7 @@
           input.files = transferFor(file).files;
           input.dispatchEvent(new Event('input', { bubbles: true }));
           input.dispatchEvent(new Event('change', { bubbles: true }));
-          if (await grew(before, 3000)) return 'upload menu';
+          if (await grew(before, 1500)) return 'upload menu';
         } catch (_) {
           /* try the next one */
         }
@@ -152,31 +185,67 @@
    *
    * @returns {Promise<{ok: boolean, how?: string, tried?: string[]}>}
    */
+  const ROUTES = { fileinput: viaFileInput, drop: viaDrop, paste: viaPaste, uploadmenu: viaUploadMenu };
+  let preferred = null; // whichever worked last time
+
+  async function loadPreferred() {
+    try {
+      const got = await chrome.storage.local.get('attachRoute');
+      if (got.attachRoute && ROUTES[got.attachRoute]) preferred = got.attachRoute;
+    } catch (_) {
+      /* nothing saved yet */
+    }
+  }
+
+  function order() {
+    const names = Object.keys(ROUTES);
+    if (!preferred) return names;
+    return [preferred, ...names.filter((n) => n !== preferred)];
+  }
+
   async function attach(file) {
-    if (alreadyAttached(file.name)) return { ok: true, how: 'already there' };
+    const log = TL.log;
+    if (alreadyAttached(file.name)) {
+      log.info('already in the composer, leaving it alone', file.name);
+      return { ok: true, how: 'already there' };
+    }
 
     const before = TL.dom.attachmentCount();
     const tried = [];
-    const succeeded = (how) => {
+    log.start('attach');
+
+    const succeeded = async (how, name) => {
       placed = { name: file.name, at: Date.now() };
-      return { ok: true, how, tried };
+      if (name && name !== preferred) {
+        preferred = name;
+        try {
+          await chrome.storage.local.set({ attachRoute: name });
+        } catch (_) {
+          /* not important enough to fail over */
+        }
+      }
+      log.done('attach', `attached via ${how}`, { file: file.name, tried });
+      return { ok: true, how, tried, ms: log.since('attach') };
     };
 
-    for (const route of [viaFileInput, viaDrop, viaPaste, viaUploadMenu]) {
+    for (const name of order()) {
       // A slow upload may have landed after the previous route gave up. Check
-      // before firing another one, or the same file gets attached twice and
-      // Gemini rejects the duplicate.
-      if (TL.dom.attachmentCount() > before) return succeeded(tried.pop() || 'a moment later');
+      // before firing another, or the same file goes up twice and Gemini rejects
+      // the duplicate.
+      if (TL.dom.attachmentCount() > before) return succeeded('a moment later', tried[0]);
 
-      const how = await route(file, before);
-      if (how) return succeeded(how);
-      tried.push(route.name.replace(/^via/, '').toLowerCase());
+      const how = await ROUTES[name](file, before);
+      if (how) return succeeded(how, name);
+      tried.push(name);
     }
 
-    // One last look, in case the very last route landed late.
-    if (TL.dom.attachmentCount() > before) return succeeded('upload menu');
+    // Everything has fired; give the uploads a final chance to land.
+    if (await grew(before, 4000)) return succeeded('a moment later', tried[0]);
+    log.warn('could not attach', { file: file.name, tried });
     return { ok: false, tried };
   }
+
+  loadPreferred();
 
   /** Forget what we placed — used once the message has been sent. */
   function forgetPlaced() {
@@ -194,5 +263,5 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
-  TL.attach = { attach, download, alreadyAttached, sleep, grew, forgetPlaced };
+  TL.attach = { attach, download, alreadyAttached, sleep, grew, forgetPlaced, rankedInputs };
 })();

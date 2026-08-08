@@ -14,7 +14,8 @@ const DEFAULTS = {
   charBudget: 400000,
   keepOpening: 10,
   keepVerbatim: 14,
-  maxConversations: 60
+  maxConversations: 60,
+  debug: true
 };
 
 const el = (id) => document.getElementById(id);
@@ -37,6 +38,7 @@ const ui = {
   showPill: el('showPill'),
   extension: el('extension'),
   logFormat: el('logFormat'),
+  debug: el('debug'),
   version: el('version'),
   forget: el('forget'),
   status: el('status')
@@ -138,7 +140,7 @@ function renderFidelity() {
     note.className = 'fidelity';
     note.innerHTML =
       `<b>Complete from message one</b> — ${state.willSend} exchanges, every one in full. ` +
-      `About ${kb} KB per anchor.`;
+      `Next file is checkpoint ${state.checkpoint || 1}, about ${kb} KB.`;
     if (state.chars > 1200000) {
       note.className = 'fidelity loud';
       note.innerHTML =
@@ -161,7 +163,7 @@ function setStatus(text, tone = '') {
 
 let state = { logged: 0, since: 0, chars: 0, title: '', hasChat: false,
               willSend: 0, fromStart: false, origin: 'live', historyError: '', historyBusy: false,
-              everAnchored: false, basis: 'never' };
+              everAnchored: false, basis: 'never', checkpoint: 1 };
 
 function render() {
   ui.power.setAttribute('aria-checked', String(settings.enabled));
@@ -196,6 +198,7 @@ function render() {
   ui.showPill.checked = !!settings.showPill;
   ui.extension.value = settings.extension;
   ui.logFormat.value = settings.logFormat || 'tagged';
+  ui.debug.checked = settings.debug !== false;
 
   const usable = live && state.logged > 0;
   ui.anchor.disabled = !usable;
@@ -236,7 +239,8 @@ async function refresh() {
     historyError: status.historyError || '',
     historyBusy: !!status.historyBusy,
     everAnchored: !!status.everAnchored,
-    basis: status.basis || 'never'
+    basis: status.basis || 'never',
+    checkpoint: status.checkpoint || 1
   };
   ui.scope.textContent = state.logged
     ? state.title
@@ -278,6 +282,10 @@ ui.notes.addEventListener('input', () => {
 
 ui.trimOlder.addEventListener('change', () => saveSettings({ trimOlder: ui.trimOlder.checked }));
 ui.showPill.addEventListener('change', () => saveSettings({ showPill: ui.showPill.checked }));
+ui.debug.addEventListener('change', () => {
+  saveSettings({ debug: ui.debug.checked });
+  setStatus(ui.debug.checked ? 'Reporting to the console.' : 'Console reporting off.');
+});
 ui.extension.addEventListener('change', () => saveSettings({ extension: ui.extension.value }));
 ui.logFormat.addEventListener('change', () => {
   saveSettings({ logFormat: ui.logFormat.value });

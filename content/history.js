@@ -168,15 +168,27 @@
     form.append('f.req', JSON.stringify([[[RPC, inner, null, 'generic']]]));
     form.append('at', tok.at);
 
-    const res = await fetch(url.toString(), {
-      method: 'POST',
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-        'x-same-domain': '1'
-      },
-      body: form.toString()
-    });
+    // A request that never settles would leave the fetch flagged as in-flight for
+    // the rest of the session, so give every page a hard ceiling.
+    const abort = new AbortController();
+    const bell = setTimeout(() => abort.abort(), 15000);
+    let res;
+    try {
+      res = await fetch(url.toString(), {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+          'x-same-domain': '1'
+        },
+        body: form.toString(),
+        signal: abort.signal
+      });
+    } catch (err) {
+      throw new Error(abort.signal.aborted ? 'history request timed out' : (err && err.message) || 'network error');
+    } finally {
+      clearTimeout(bell);
+    }
     if (!res.ok) throw new Error('history request failed: HTTP ' + res.status);
     const parsed = readPayload(await res.text());
     if (!parsed) throw new Error('history response was not in the expected shape');

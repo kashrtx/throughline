@@ -47,6 +47,28 @@ immediately and gets a complete log straight away, rather than waiting for
 another eight exchanges while it keeps forgetting. The panel says *"no log in
 this chat yet, adding one"* while that happens.
 
+## Watching it work
+
+Open the browser console (F12) and filter for **Throughline**. Gemini's own
+console is noisy — CSP report-only warnings and `No ID or name found in config`
+come from Google's bundle, not from this — so the filter matters.
+
+You'll see lines like:
+
+```
+Throughline v1.8.0 watching this tab            {every: 12, layout: "tagged"}
+Throughline chat opened                          {id: "512caf…", kept: 0, history: 0}
+Throughline loaded whole chat from the server — 67 exchanges over 1 page(s) — 412ms
+Throughline recorded — 68 exchanges, 9 since checkpoint  {source: "history + page", pageOnly: 1}
+Throughline checkpoint due — 12 exchanges since the last one (every 12)
+                                                 {checkpointsFound: 5, atExchanges: [8,20,32,44,56]}
+Throughline attached via file input — 507ms      {file: "throughline-c06-…-68-exchanges.txt"}
+```
+
+Every line carries a number rather than a reassurance, so a miscount or a slow
+attach is visible rather than guessed at. Turn it off under **More** if you'd
+rather have a quiet console.
+
 ## Updating it after a fix
 
 Because the extension is loaded from a folder, the browser reads whatever is in
@@ -187,6 +209,25 @@ The count shown is the server history **plus** anything sent since it was
 fetched — the two are lined up on the last exchange they share. Earlier versions
 used history alone, which meant the number sat still while you kept chatting.
 
+## Numbered checkpoints
+
+Each anchor is numbered by how many are already in the chat:
+`throughline-c06-royal-palace-68-exchanges.txt`. The number appears in the
+filename, in the file's header, and in the panel, so the files sort in order, a
+missing one is obvious at a glance, and finding the latest checkpoint in a long
+chat doesn't mean reading dates.
+
+## Why the count used to drift
+
+Editing a message or regenerating a reply gives that exchange a **new** identity
+in the page, and the old one stayed in the extension's records — so the total
+crept above the real number (69 shown against 67 in the file).
+
+The count is now measured by laying what the page currently shows over the
+server's copy, aligned on the last exchange they share. Anything past that point
+**replaces** rather than adds, so an edit or a retry leaves the total alone while
+a genuinely new message still moves it.
+
 ## It won't spam the composer
 
 Once the threshold is crossed it stays crossed until the anchor is actually sent,
@@ -224,6 +265,29 @@ so three separate guards stop it trying over and over:
   and drops the extension, so the full name is read from the button's aria-label
   instead. The "TXT" type badge is not mistaken for a filename, and the empty
   file container that sits on every single turn is ignored.
+
+## Notes on how it's built
+
+A few decisions that matter if you ever read the source:
+
+- **History lives under its own storage key.** It's most of a megabyte in a long
+  chat and only changes when refetched, so an ordinary save writes about 3 KB
+  instead of re-serialising the whole conversation every time you speak.
+- **The page snapshot isn't persisted.** It's re-read within seconds of loading,
+  so storing it would only duplicate data.
+- **The observer deliberately ignores text changes.** A streaming reply rewrites
+  text constantly and would wake it thousands of times for no gain, since only
+  finished exchanges are recorded. New turns arrive as nodes, and the poll covers
+  anything that changes in place.
+- **"Finished" comes from Gemini's own marker.** A completed reply's footer
+  carries a `complete` class; hunting for a stop button was guesswork.
+- **Turn fingerprints sample the whole turn**, not just the end — the last
+  characters of a reply are footer chrome, so an edit in the middle of the prose
+  would otherwise go unnoticed. Each subtree's text is read **once**: every
+  `.textContent` call re-serialises the whole subtree, and asking twice per
+  element doubled the cost of the hot path for nothing.
+- **A logger is never a dependency.** If it isn't loaded, its calls become no-ops
+  rather than exceptions.
 
 ## Known limitation
 
