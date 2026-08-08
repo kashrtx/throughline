@@ -292,10 +292,16 @@ ui.anchor.addEventListener('click', async () => {
   ui.anchor.disabled = true;
   setStatus('Attaching…');
   const out = await ask('anchorNow');
-  if (out && out.ok) {
+  if (out && out.ok && out.how === 'already there') {
+    setStatus('An anchor is already on your next message.', 'good');
+  } else if (out && out.ok) {
     setStatus(`Attached ${out.count} exchanges. Type your message and send.`, 'good');
   } else {
-    setStatus((out && out.reason) || 'Couldn\u2019t attach — try “Save a copy” instead.', 'bad');
+    const tried = out && out.tried && out.tried.length ? ` Tried: ${out.tried.join(', ')}.` : '';
+    setStatus(
+      ((out && out.reason) || 'Couldn\u2019t attach.') + tried + ' Use “Save a copy” and drag it in.',
+      'bad'
+    );
   }
   await refresh();
 });

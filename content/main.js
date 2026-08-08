@@ -103,7 +103,8 @@
         basis: cov.basis,
         fromStart: cov.fromStart,
         origin: cov.origin,
-        total: cov.total
+        total: cov.total,
+        pending: cov.pending || 0
       };
       statsStale = false;
     }
@@ -139,8 +140,12 @@
       TL.pill.beat();
       // A finished exchange is worth keeping even if the tab closes a second
       // later, so write it straight away. Mid-stream edits can wait.
-      if (counts().logged > before) await persist();
-      else persistSoon();
+      if (counts().logged > before) {
+        await persist();
+        refreshHistorySoon();
+      } else {
+        persistSoon();
+      }
     }
     paint();
   }
@@ -156,6 +161,13 @@
 
   let historyBusy = false;
   let historyTries = 0;
+  let historyRefresh = null;
+
+  /** After a new exchange lands, top up from the server shortly afterwards. */
+  function refreshHistorySoon() {
+    clearTimeout(historyRefresh);
+    historyRefresh = setTimeout(() => syncHistory({ force: true }), 4000);
+  }
   const HISTORY_TTL = 20000; // don't re-ask the server more than once per 20s
   const HISTORY_RETRIES = 4;
 
@@ -243,13 +255,17 @@
       const result = await TL.attach.attach(built.file);
       if (result.ok) {
         rec.anchoredAt = counts().logged;
-        rec.anchoredTotal = counts().total || counts().logged;
+        // What the file actually covers, which is what the next anchor is
+        // measured against.
+        rec.anchoredTotal = built.count;
         rec.anchoredOn = Date.now();
         statsStale = true;
         dirty = true;
         await persist();
         paint();
-        TL.pill.say(
+        if (result.how === 'already there') {
+          TL.pill.say('<b>An anchor is already on your next message.</b> Type as normal and send.');
+        } else TL.pill.say(
           reason === 'first'
             ? `<b>Memory anchor attached.</b> This chat had no log yet, so all ${built.count} ` +
               `exchanges are on your next message — type as normal and send.`
@@ -258,9 +274,9 @@
         );
       } else {
         TL.pill.say(
-          `<b>Couldn't attach the file.</b> The log is safe — open Throughline and use ` +
-          `“Save a copy”, then drag it in.`,
-          { warn: true, ms: 9000 }
+          `<b>Couldn't attach the file.</b> Tried ${(result.tried || []).join(', ') || 'every route'}. ` +
+          `The log is safe — open Throughline, use “Save a copy”, then drag it in.`,
+          { warn: true, ms: 12000 }
         );
       }
       return { ...result, count: built.count, name: built.name };
@@ -304,22 +320,38 @@
 
   /* ---------------------------------------------------------------- wiring */
 
+  /**
+   * Watch the whole document, not just the chat container.
+   *
+   * Gemini replaces the scroll container when you switch chats, and an observer
+   * pointed at the old one silently stops reporting — which looks exactly like
+   * the extension having died. Watching the document costs a few more callbacks,
+   * but the work behind them is debounced and fingerprinted, so it's cheap.
+   */
   function watchDom() {
-    const target = TL.dom.scroller() || document.body;
     const observer = new MutationObserver(() => tick());
-    observer.observe(target, {
+    observer.observe(document.body, {
       childList: true,
       subtree: true,
       characterData: true
     });
-    // Gemini rebuilds the scroll container between chats; re-point if it goes.
-    setInterval(() => {
-      const now = TL.dom.scroller();
-      if (now && now !== target && document.contains(now)) {
-        observer.disconnect();
-        watchDom();
-      }
-    }, 5000);
+  }
+
+  /**
+   * The safety net.
+   *
+   * Everything above depends on being told when the page changes. This asks
+   * instead. Re-reading is around a millisecond once turns are fingerprinted, so
+   * a few times a minute is free, and it means a missed mutation can no longer
+   * cost you a message.
+   */
+  function watchByPolling() {
+    setInterval(async () => {
+      if (!settings.enabled || backfilling || attaching) return;
+      await switchChat();
+      await readPage();
+      await maybeAnchor();
+    }, 3000);
   }
 
   /**
@@ -450,6 +482,7 @@
     watchDom();
     watchUrl();
     watchClock();
+    watchByPolling();
     await tidyStorageOccasionally();
     tick();
   })();

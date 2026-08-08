@@ -101,19 +101,47 @@
     });
   }
 
+  /** A rough identity for an exchange, used to line two lists up. */
+  function signature(turn) {
+    return (turn.u || '').slice(0, 120) + '\u0000' + (turn.m || '').slice(0, 120);
+  }
+
   /**
    * Which record of the conversation to send.
    *
-   * Server history wins when we have it: it starts at the true first message,
-   * whereas what we scraped can only start from whenever we began watching.
+   * Server history is authoritative for the past — it starts at the true first
+   * message — but it is a snapshot, and the page holds anything that has happened
+   * since it was taken. Using history alone meant the count sat still while you
+   * kept chatting, and the next anchor never came due.
+   *
+   * So the two are lined up on the last exchange they share, and the newer tail
+   * from the page is carried across.
    */
   function source(rec) {
     const live = TL.store.orderedTurns(rec).filter((t) => t.u || t.m);
     const history = (rec.history || []).filter((t) => t.u || t.m);
-    if (history.length && history.length >= live.length) {
-      return { turns: history, fromStart: !!rec.historyComplete, origin: 'history' };
+    if (!history.length) {
+      return { turns: live, fromStart: !!rec.reachedStart, origin: 'live' };
     }
-    return { turns: live, fromStart: !!rec.reachedStart, origin: 'live' };
+
+    const known = new Set(history.map(signature));
+    const tail = [];
+    for (let i = live.length - 1; i >= 0 && tail.length < 80; i--) {
+      if (known.has(signature(live[i]))) break;
+      tail.unshift(live[i]);
+    }
+
+    const turns = tail.length ? history.concat(tail) : history;
+    // If the page somehow knows more than this, trust the page.
+    if (turns.length < live.length) {
+      return { turns: live, fromStart: !!rec.reachedStart, origin: 'live' };
+    }
+    return {
+      turns,
+      fromStart: !!rec.historyComplete,
+      origin: tail.length ? 'history + page' : 'history',
+      pending: tail.length
+    };
   }
 
   /**
@@ -169,7 +197,8 @@
       basis,
       everAnchored: lastAnchorIndex >= 0 || typeof rec.anchoredTotal === 'number',
       fromStart: picked.fromStart,
-      origin: picked.origin
+      origin: picked.origin,
+      pending: picked.pending || 0
     };
   }
 
@@ -350,5 +379,5 @@
     return { ...built, file: new File([built.text], name, { type }), name };
   }
 
-  TL.anchor = { PREFIX, build, toFile, fileName, slug, source, chooseTags, coverage, carriesAnchor };
+  TL.anchor = { PREFIX, build, toFile, fileName, slug, source, chooseTags, coverage, carriesAnchor, signature };
 })();

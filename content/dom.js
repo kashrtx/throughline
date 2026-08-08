@@ -14,13 +14,23 @@
     turn: '.conversation-container',
     userTurn: 'user-query',
     userBody: ['.query-text', 'user-query-content', '.user-query-bubble-with-background'],
-    userFiles: ['[data-test-id="file-name"]', '.file-name', '.new-file-name'],
-    userFileFallback: 'uploader-file-preview-container, uploader-file-preview',
+    // Confirmed against the live page: the visible label is truncated and drops
+    // the extension, while the button's aria-label carries the full filename.
+    userFiles: [
+      '[data-test-id="filename-label"]', '.filename-label',
+      '[data-test-id="file-name"]', '.file-name', '.new-file-name'
+    ],
+    userFileNameAttr: '.new-file-preview-file[aria-label], [data-test-id="uploaded-file"] button[aria-label]',
+    userFileFallback:
+      'user-query-file-preview, .new-file-preview-container, [data-test-id="uploaded-file"], ' +
+      'uploader-file-preview-container, uploader-file-preview',
     modelTurn: 'model-response',
     // Screen-reader-only labels ("You said", "Gemini said") live in the markup
     // and are invisible on screen, so they leak into naive text extraction.
     hiddenText: [
       '.cdk-visually-hidden', '.visually-hidden', '.sr-only', '.screen-reader-only',
+      '.screen-reader-user-query-label', '.screen-reader-model-response-label',
+      '.model-response-label-announcer',
       '.a11y-only', '[class*="visually-hidden"]', '.cdk-live-announcer-element'
     ].join(','),
     modelBody: [
@@ -48,7 +58,15 @@
       'rich-textarea'
     ],
     // Chips shown once a file is attached to the composer.
+    // What a file looks like once it is sitting in the composer. Note that an
+    // empty .file-preview-container is present on every turn, so only chips with
+    // actual text count.
     attachmentChips: [
+      '[data-test-id="filename-label"]',
+      '.filename-label',
+      '[data-test-id="uploaded-file"]',
+      '.new-file-preview-container',
+      'user-query-file-preview',
       'uploader-file-preview-container',
       'uploader-file-preview',
       '.file-preview-container',
@@ -139,11 +157,17 @@
     let out = stripSpokenLabel(TL.htmlToMarkdown(clone));
 
     const names = new Set();
-    for (const s of SEL.userFiles) {
-      userEl.querySelectorAll(s).forEach((n) => {
-        const t = n.textContent.trim();
-        if (t && t.length < 200) names.add(t);
-      });
+    userEl.querySelectorAll(SEL.userFileNameAttr).forEach((n) => {
+      const label = (n.getAttribute('aria-label') || '').trim();
+      if (label && label.length < 200) names.add(label);
+    });
+    if (!names.size) {
+      for (const s of SEL.userFiles) {
+        userEl.querySelectorAll(s).forEach((n) => {
+          const t = n.textContent.trim();
+          if (t && t.length < 200 && !/^(TXT|PDF|DOC|DOCX|CSV|MD|PNG|JPG)$/i.test(t)) names.add(t);
+        });
+      }
     }
     if (!names.size && userEl.querySelector(SEL.userFileFallback)) names.add('attachment');
     if (names.size) {
@@ -220,10 +244,37 @@
     return document.querySelector(SEL.composerEditor);
   }
 
+  /** The composer area, where a pending attachment shows up. */
+  function composerRegion() {
+    return (
+      document.querySelector('input-container') ||
+      document.querySelector('input-area-v2') ||
+      document.querySelector('.input-area-container') ||
+      null
+    );
+  }
+
+  function insideHistory(el) {
+    const history = scroller();
+    return !!(history && history.contains(el));
+  }
+
+  /**
+   * Files attached to the message you are about to send.
+   *
+   * Deliberately scoped to the composer. Past messages in the conversation also
+   * render file chips, and counting those made the extension believe an anchor
+   * was already attached when it wasn't — so it would report success and attach
+   * nothing. Chips in the transcript are history, not a pending attachment.
+   */
   function attachedFileNames() {
     const names = new Set();
-    for (const s of SEL.attachmentChips) {
-      document.querySelectorAll(s).forEach((n) => {
+    for (const sel of SEL.attachmentChips) {
+      document.querySelectorAll(sel).forEach((n) => {
+        // The one rule that matters: a chip inside the transcript is a record of
+        // a message already sent, not a file waiting to go. Counting those made
+        // the extension think an anchor was attached when it wasn't.
+        if (insideHistory(n)) return;
         const t = n.textContent.trim();
         if (t) names.add(t);
       });
@@ -242,6 +293,7 @@
     ANCHOR_LABEL,
     dropTargets,
     composer,
+    composerRegion,
     attachedFileNames
   };
 })();

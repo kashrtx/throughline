@@ -169,6 +169,24 @@ fiction-specific. It works just as well for:
 
 ---
 
+## How it keeps up
+
+Three independent things keep the log current, so no single failure loses a
+message:
+
+1. **A page observer** watching the whole document. It watches the document
+   rather than the chat container because Gemini replaces that container when you
+   switch chats, and an observer pointed at the old one stops reporting silently.
+2. **A poll every three seconds.** Re-reading the page costs about a millisecond
+   once turns are fingerprinted, so this is effectively free — and it means a
+   missed page event can't cost you a message.
+3. **A server top-up** shortly after each new exchange, keeping the authoritative
+   history close behind what's on screen.
+
+The count shown is the server history **plus** anything sent since it was
+fetched — the two are lined up on the last exchange they share. Earlier versions
+used history alone, which meant the number sat still while you kept chatting.
+
 ## Edge cases it handles
 
 - **A chat that was long before you installed this.** Full history is fetched on
@@ -187,6 +205,13 @@ fiction-specific. It works just as well for:
 - **Roleplay prose containing `[2] ME:` or `</me>`.** The tagged layout keeps
   turn boundaries unambiguous and never alters your text.
 - **Gemini's hidden "You said" labels.** Removed, so they don't end up in the log.
+- **An anchor sent earlier in the same chat.** File chips on past messages are
+  part of the transcript, not a pending attachment, so they no longer stop a new
+  anchor from being attached.
+- **Gemini's real attachment markup.** The visible filename label is truncated
+  and drops the extension, so the full name is read from the button's aria-label
+  instead. The "TXT" type badge is not mistaken for a filename, and the empty
+  file container that sits on every single turn is ignored.
 
 ## Known limitation
 
@@ -213,10 +238,15 @@ automatically.
 **Nothing is being recorded.** Reload the Gemini tab. If a tab was open when
 you installed or updated the extension, the content script isn't in it yet.
 
-**"Couldn't attach the file."** Gemini's uploader changed shape, or the composer
-wasn't ready. Your log is safe either way — open the panel, click **Save a
-copy**, and drag the file into Gemini yourself. Then let me know so the
-selectors can be updated.
+**"Couldn't attach the file."** Your log is safe either way — open the panel,
+click **Save a copy**, and drag the file into Gemini yourself. The message names
+which routes were tried (`file input, drop, paste, upload menu`), which is the
+useful detail if it needs fixing.
+
+There are four ways it tries to put the file in the composer, in order, and each
+one is confirmed by watching for the file's chip to appear before it counts as
+having worked. A route that quietly does nothing falls through to the next one
+rather than being reported as a success.
 
 **An old chat only shows recent exchanges.** This should sort itself out:
 Throughline asks for the full history automatically whenever it opens a chat,

@@ -25,7 +25,9 @@
 
   function alreadyAttached(name) {
     const needle = shortName(name);
-    return TL.dom.attachedFileNames().some((n) => n.includes(needle) || n.includes(TL.anchor.PREFIX));
+    return TL.dom
+      .attachedFileNames()
+      .some((n) => n.includes(needle) || n.includes(TL.anchor.PREFIX));
   }
 
   async function confirm(name, ms) {
@@ -70,31 +72,80 @@
 
   async function viaPaste(file) {
     const editor = TL.dom.composer();
-    if (!editor) return null;
-    try {
-      editor.focus();
-      editor.dispatchEvent(
-        new ClipboardEvent('paste', {
-          bubbles: true,
-          cancelable: true,
-          clipboardData: transferFor(file)
-        })
-      );
-      if (await confirm(file.name, 3000)) return 'paste';
-    } catch (_) {
-      /* fall through */
+    // Some handlers listen on the editor, others on the document, so try both.
+    for (const target of [editor, document]) {
+      if (!target) continue;
+      try {
+        if (target === editor) editor.focus();
+        target.dispatchEvent(
+          new ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: transferFor(file)
+          })
+        );
+        if (await confirm(file.name, 2500)) return 'paste';
+      } catch (_) {
+        /* fall through */
+      }
     }
     return null;
   }
 
-  /** @returns {Promise<{ok: boolean, how?: string}>} */
+  /**
+   * Last resort: open the composer's upload menu, which is what causes Gemini to
+   * put a file input in the page, then hand the file to that input and close the
+   * menu again. Only the menu is opened — no file dialog is triggered.
+   */
+  async function viaUploadMenu(file) {
+    const before = new Set(document.querySelectorAll('input[type="file"]'));
+    const opener = document.querySelector(
+      'button[aria-label*="Upload" i], button[aria-label*="add files" i], simplified-input-menu button'
+    );
+    if (!opener) return null;
+    try {
+      opener.click();
+      await sleep(500);
+      const fresh = Array.from(document.querySelectorAll('input[type="file"]')).filter(
+        (i) => !before.has(i)
+      );
+      for (const input of fresh) {
+        try {
+          input.files = transferFor(file).files;
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+          if (await confirm(file.name, 2500)) return 'upload menu';
+        } catch (_) {
+          /* try the next one */
+        }
+      }
+    } finally {
+      // Put the interface back how we found it.
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      document.body.click();
+    }
+    return null;
+  }
+
+  /**
+   * Put the file in the composer.
+   *
+   * Every route is confirmed by watching the composer for a chip naming the
+   * file, so a route that quietly does nothing falls through to the next one
+   * instead of being reported as a success. `tried` is returned so a failure can
+   * actually be diagnosed rather than guessed at.
+   *
+   * @returns {Promise<{ok: boolean, how?: string, tried?: string[]}>}
+   */
   async function attach(file) {
     if (alreadyAttached(file.name)) return { ok: true, how: 'already there' };
-    for (const route of [viaFileInput, viaDrop, viaPaste]) {
+    const tried = [];
+    for (const route of [viaFileInput, viaDrop, viaPaste, viaUploadMenu]) {
       const how = await route(file);
-      if (how) return { ok: true, how };
+      if (how) return { ok: true, how, tried };
+      tried.push(route.name.replace(/^via/, '').toLowerCase());
     }
-    return { ok: false };
+    return { ok: false, tried };
   }
 
   function download(text, name, type) {
@@ -108,5 +159,5 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
-  TL.attach = { attach, download, alreadyAttached, sleep };
+  TL.attach = { attach, download, alreadyAttached, sleep, confirm };
 })();
