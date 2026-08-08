@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "Throughline \u2014 memory keeper for Gemini",
+  "version": "1.1.0",
+  "description": "Logs your Gemini chat turn by turn and quietly re-attaches it as a file, so long conversations stop losing the thread.",
+  "author": "Kaushal Bhingaradia",
+  "permissions": [
+    "storage",
+    "unlimitedStorage"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*"
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "Throughline"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false,
+      "js": [
+        "content/markdown.js",
+        "content/dom.js",
+        "content/store.js",
+        "content/anchor.js",
+        "content/attach.js",
+        "content/pill.js",
+        "content/main.js"
+      ]
+    }
+  ]
+}
