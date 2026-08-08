@@ -22,6 +22,8 @@
   let attaching = false;
   let backfilling = false;
   let lastPath = location.pathname;
+  const startedAt = Date.now();
+  const SETTLE_IN_MS = 4000; // let the page finish booting before anchoring
 
   const sleep = TL.attach.sleep;
 
@@ -45,13 +47,22 @@
       const moved = await TL.store.rename(PENDING, id);
       cid = id;
       rec = moved || (await TL.store.loadChat(id));
+      // We watched this one from its opening message, so we know we have it all.
+      rec.reachedStart = true;
+      dirty = true;
     } else {
       cid = id;
       rec = await TL.store.loadChat(id);
+      // An empty chat we're seeing from scratch also starts at the beginning.
+      if (!rec.order.length && !document.querySelectorAll(TL.dom.SEL.turn).length) {
+        rec.reachedStart = true;
+      }
     }
     rec.title = TL.dom.chatTitle();
     statsStale = true;
+    historyTries = 0;
     paint();
+    if (cid !== PENDING) syncHistory({});
   }
 
   async function persist() {
@@ -64,10 +75,36 @@
   let stats = { logged: 0, since: 0, chars: 0 };
   let statsStale = true;
 
+  /** The version actually loaded, guarded so status can never fail on it. */
+  function buildVersion() {
+    try {
+      return chrome.runtime.getManifest().version;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /**
+   * The figures the rest of the loop runs on.
+   *
+   * `logged` and `since` come from whichever record we would actually send, so
+   * the threshold is measured against the same conversation the file contains.
+   */
   function counts() {
-    if (!rec) return { logged: 0, since: 0, chars: 0 };
+    if (!rec) return { logged: 0, since: 0, chars: 0, everAnchored: false, basis: 'never', fromStart: false };
     if (statsStale) {
-      stats = TL.store.stats(rec);
+      const raw = TL.store.stats(rec);
+      const cov = TL.anchor.coverage(rec);
+      stats = {
+        logged: Math.max(cov.total, raw.logged),
+        since: cov.since,
+        chars: cov.turns.reduce((n, t) => n + (t.u || '').length + (t.m || '').length, 0) || raw.chars,
+        everAnchored: cov.everAnchored,
+        basis: cov.basis,
+        fromStart: cov.fromStart,
+        origin: cov.origin,
+        total: cov.total
+      };
       statsStale = false;
     }
     return stats;
@@ -115,20 +152,87 @@
     await maybeAnchor();
   }, SETTLE_MS);
 
+  /* ---------------------------------------------------------------- history */
+
+  let historyBusy = false;
+  let historyTries = 0;
+  const HISTORY_TTL = 20000; // don't re-ask the server more than once per 20s
+  const HISTORY_RETRIES = 4;
+
+  /**
+   * Ask Gemini for the conversation from its first message.
+   *
+   * This is what makes a chat you joined late still come out whole, so it runs
+   * as soon as we see a chat and again before every anchor.
+   */
+  async function syncHistory({ force = false, report } = {}) {
+    if (historyBusy || !rec || !cid || cid === PENDING) return { ok: false, reason: 'not ready' };
+    const fresh = rec.historyAt && Date.now() - rec.historyAt < HISTORY_TTL;
+    if (fresh && !force) return { ok: true, cached: true, count: (rec.history || []).length };
+
+    historyBusy = true;
+    try {
+      const got = await TL.history.fetchAll(cid, report);
+      if (got.ok && Array.isArray(got.turns) && got.turns.length) {
+        historyTries = 0;
+        rec.historyError = '';
+        rec.history = got.turns;
+        rec.historyComplete = !!got.complete;
+        rec.historyAt = Date.now();
+        dirty = true;
+        statsStale = true;
+        await persist();
+        paint();
+        return { ok: true, count: got.turns.length, complete: !!got.complete };
+      }
+      // Remember that it didn't work so the UI can be honest about coverage.
+      rec.historyAt = Date.now();
+      rec.historyError = got.reason || 'unavailable';
+      paint();
+      // An existing chat is exactly the case that needs this to succeed, so
+      // keep trying for a while — the page may still have been booting.
+      if (++historyTries <= HISTORY_RETRIES) {
+        const wait = 2000 * historyTries;
+        setTimeout(() => syncHistory({ force: true }), wait);
+      }
+      return { ok: false, reason: rec.historyError };
+    } finally {
+      historyBusy = false;
+    }
+  }
+
   /* -------------------------------------------------------------- anchoring */
 
   async function maybeAnchor() {
     if (attaching || backfilling || !settings.enabled) return;
-    const { since, logged } = counts();
-    if (!logged || since < settings.every) return;
+    if (Date.now() - startedAt < SETTLE_IN_MS) return;
     if (TL.dom.isStreaming()) return;
-    await placeAnchor({ automatic: true });
+
+    const { since, logged, everAnchored } = counts();
+    if (!logged || since < settings.every) return;
+
+    // When a chat has never been anchored, `since` is its whole length — so a
+    // chat that was already long when we arrived crosses the threshold on the
+    // first look and gets its log straight away, with no special case needed.
+    await placeAnchor({ automatic: true, reason: everAnchored ? 'due' : 'first' });
   }
 
-  async function placeAnchor({ automatic }) {
+  async function placeAnchor({ automatic, reason }) {
     if (attaching || !rec) return { ok: false, reason: 'busy' };
     attaching = true;
     try {
+      // Another tab on the same chat may have anchored since we last looked.
+      if (automatic && cid) {
+        const onDisk = await TL.store.loadChat(cid);
+        if (onDisk.anchoredOn && onDisk.anchoredOn > (rec.anchoredOn || 0)) {
+          rec.anchoredOn = onDisk.anchoredOn;
+          rec.anchoredTotal = onDisk.anchoredTotal;
+          statsStale = true;
+          if (counts().since < settings.every) return { ok: false, reason: 'another tab just anchored' };
+        }
+      }
+      // Top up from the server first; a stale anchor is a forgetful anchor.
+      await syncHistory({});
       const built = TL.anchor.toFile(rec, settings, rec.title);
       if (!built.count) return { ok: false, reason: 'nothing logged yet' };
 
@@ -139,14 +243,18 @@
       const result = await TL.attach.attach(built.file);
       if (result.ok) {
         rec.anchoredAt = counts().logged;
+        rec.anchoredTotal = counts().total || counts().logged;
         rec.anchoredOn = Date.now();
         statsStale = true;
         dirty = true;
         await persist();
         paint();
         TL.pill.say(
-          `<b>Memory anchor attached.</b> ${built.count} exchanges are on your next message — ` +
-          `type as normal and send.`
+          reason === 'first'
+            ? `<b>Memory anchor attached.</b> This chat had no log yet, so all ${built.count} ` +
+              `exchanges are on your next message — type as normal and send.`
+            : `<b>Memory anchor attached.</b> ${built.count} exchanges are on your next message — ` +
+              `type as normal and send.`
         );
       } else {
         TL.pill.say(
@@ -214,6 +322,21 @@
     }, 5000);
   }
 
+  /**
+   * A quiet re-check.
+   *
+   * Anchoring normally rides on page activity, but a long chat you have just
+   * opened and are only reading produces no activity at all — and that is
+   * exactly the chat that needs its log soonest. This costs nothing when
+   * there's nothing to do.
+   */
+  function watchClock() {
+    setInterval(() => {
+      if (!settings.enabled || attaching || backfilling) return;
+      maybeAnchor();
+    }, 8000);
+  }
+
   function watchUrl() {
     const check = () => {
       if (location.pathname !== lastPath) {
@@ -238,9 +361,18 @@
       switch (msg && msg.type) {
         case 'status': {
           const { logged, since, chars } = counts();
+          const picked = rec ? TL.anchor.source(rec) : { turns: [], fromStart: false, origin: 'live' };
           reply({
             ok: true,
             onGemini: true,
+            willSend: picked.turns.length,
+            fromStart: picked.fromStart,
+            origin: picked.origin,
+            historyError: (rec && rec.historyError) || '',
+            historyBusy,
+            everAnchored: counts().everAnchored,
+            basis: counts().basis,
+            version: buildVersion(),
             hasChat: !!(rec && rec.order.length) || !!TL.dom.conversationId(),
             title: (rec && rec.title) || TL.dom.chatTitle(),
             logged,
@@ -264,8 +396,14 @@
           break;
         }
         case 'backfill': {
+          // Ask the server first; only crawl the page if that route is shut.
+          const viaServer = await syncHistory({ force: true });
+          if (viaServer.ok) {
+            reply({ ok: true, total: viaServer.count, complete: viaServer.complete, how: 'server' });
+            break;
+          }
           const out = await backfill();
-          reply(out);
+          reply({ ...out, how: 'page', serverReason: viaServer.reason });
           break;
         }
         case 'forget': {
@@ -307,8 +445,11 @@
     settings = await TL.store.getSettings();
     TL.pill.onClick(() => placeAnchor({ automatic: false }));
     await switchChat();
+    // A chat we've never seen needs its past before the first anchor fires.
+    syncHistory({});
     watchDom();
     watchUrl();
+    watchClock();
     await tidyStorageOccasionally();
     tick();
   })();

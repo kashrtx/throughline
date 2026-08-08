@@ -70,6 +70,15 @@ h1 {
   text-overflow: ellipsis;
 }
 
+.ver {
+  font: 400 10px/1 var(--mono);
+  color: var(--faint);
+  letter-spacing: 0;
+  vertical-align: 2px;
+  margin-left: 2px;
+}
+.ver.fresh { color: var(--lamp); }
+
 .switch {
   position: relative;
   flex: none;
@@ -353,6 +362,8 @@ summary:hover { color: var(--chalk); }
 }
 .fidelity b { color: var(--chalk); font-weight: 600; }
 .fidelity.loud b { color: var(--lamp); }
+.fidelity.warn { color: var(--muted); }
+.fidelity.warn b { color: var(--alarm); }
 .check input { accent-color: var(--lamp); margin: 1px 0 0; flex: none; }
 select {
   padding: 4px 6px;

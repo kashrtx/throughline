@@ -7,6 +7,7 @@ const DEFAULTS = {
   enabled: true,
   every: 8,
   extension: 'txt',
+  logFormat: 'tagged',
   showPill: true,
   notes: '',
   trimOlder: false,
@@ -35,6 +36,8 @@ const ui = {
   trimOlder: el('trimOlder'),
   showPill: el('showPill'),
   extension: el('extension'),
+  logFormat: el('logFormat'),
+  version: el('version'),
   forget: el('forget'),
   status: el('status')
 };
@@ -110,12 +113,32 @@ function renderFidelity() {
     document.querySelector('.figures').after(note);
     ui.fidelity = note;
   }
-  if (!state.logged) { note.textContent = ''; return; }
+  if (!state.logged && !state.willSend) { note.textContent = ''; return; }
+
+  // Coverage matters more than size: a log that misses the opening is the one
+  // failure the person can't see for themselves.
+  if (!state.fromStart) {
+    note.className = 'fidelity warn';
+    if (state.historyBusy) {
+      note.innerHTML = `<b>Loading this chat from the beginning…</b> ${state.willSend} exchanges so far.`;
+    } else if (state.historyError) {
+      note.innerHTML =
+        `<b>Couldn't reach the start.</b> ${state.willSend} exchanges ready. ` +
+        `Retrying — or click “Load the full history” below.`;
+    } else {
+      note.innerHTML =
+        `<b>Doesn't reach the start yet.</b> ${state.willSend} exchanges ready. ` +
+        `Click “Load the full history” below.`;
+    }
+    return;
+  }
 
   const kb = Math.round(state.chars / 1024);
   if (!settings.trimOlder) {
     note.className = 'fidelity';
-    note.innerHTML = `<b>Complete log</b> — every exchange in full, from the first. About ${kb} KB per anchor.`;
+    note.innerHTML =
+      `<b>Complete from message one</b> — ${state.willSend} exchanges, every one in full. ` +
+      `About ${kb} KB per anchor.`;
     if (state.chars > 1200000) {
       note.className = 'fidelity loud';
       note.innerHTML =
@@ -136,25 +159,31 @@ function setStatus(text, tone = '') {
   ui.status.className = tone;
 }
 
-let state = { logged: 0, since: 0, chars: 0, title: '', hasChat: false };
+let state = { logged: 0, since: 0, chars: 0, title: '', hasChat: false,
+              willSend: 0, fromStart: false, origin: 'live', historyError: '', historyBusy: false,
+              everAnchored: false, basis: 'never' };
 
 function render() {
   ui.power.setAttribute('aria-checked', String(settings.enabled));
   ui.body.classList.toggle('off', !settings.enabled);
 
   drawMeter(state.since, settings.every);
-  ui.tally.textContent = `${state.since} of ${settings.every}`;
+  ui.tally.textContent = state.everAnchored
+    ? `${state.since} of ${settings.every}`
+    : `${state.since} unlogged`;
 
   const ready = state.since >= settings.every;
   ui.verdict.textContent = !live
     ? ''
-    : ready
-      ? '— attaching on your next reply'
-      : `— ${settings.every - state.since} to go`;
+    : !state.everAnchored && state.willSend
+      ? '— no log in this chat yet, adding one'
+      : ready
+        ? '— attaching on your next reply'
+        : `— ${settings.every - state.since} to go`;
   ui.verdict.classList.toggle('ready', ready);
   ui.meterCard.classList.toggle('full', ready && live);
 
-  ui.logged.textContent = compact(state.logged);
+  ui.logged.textContent = compact(Math.max(state.logged, state.willSend));
   ui.chars.textContent = compact(state.chars);
   renderFidelity();
 
@@ -166,6 +195,7 @@ function render() {
   ui.trimOlder.checked = !!settings.trimOlder;
   ui.showPill.checked = !!settings.showPill;
   ui.extension.value = settings.extension;
+  ui.logFormat.value = settings.logFormat || 'tagged';
 
   const usable = live && state.logged > 0;
   ui.anchor.disabled = !usable;
@@ -199,7 +229,14 @@ async function refresh() {
     since: status.since,
     chars: status.chars,
     title: status.title,
-    hasChat: status.hasChat
+    hasChat: status.hasChat,
+    willSend: status.willSend || 0,
+    fromStart: !!status.fromStart,
+    origin: status.origin || 'live',
+    historyError: status.historyError || '',
+    historyBusy: !!status.historyBusy,
+    everAnchored: !!status.everAnchored,
+    basis: status.basis || 'never'
   };
   ui.scope.textContent = state.logged
     ? state.title
@@ -242,6 +279,14 @@ ui.notes.addEventListener('input', () => {
 ui.trimOlder.addEventListener('change', () => saveSettings({ trimOlder: ui.trimOlder.checked }));
 ui.showPill.addEventListener('change', () => saveSettings({ showPill: ui.showPill.checked }));
 ui.extension.addEventListener('change', () => saveSettings({ extension: ui.extension.value }));
+ui.logFormat.addEventListener('change', () => {
+  saveSettings({ logFormat: ui.logFormat.value });
+  setStatus(
+    ui.logFormat.value === 'tagged'
+      ? 'Using the tagged layout — clearer turn boundaries for the model.'
+      : 'Using the plain layout — easier for you to read.'
+  );
+});
 
 ui.anchor.addEventListener('click', async () => {
   ui.anchor.disabled = true;
@@ -265,10 +310,14 @@ ui.save.addEventListener('click', async () => {
 
 ui.backfill.addEventListener('click', async () => {
   ui.backfill.disabled = true;
-  setStatus('Scrolling back through this chat…');
+  setStatus('Fetching this chat from the beginning…');
   const out = await ask('backfill');
-  if (out && out.ok) setStatus(`Found ${out.total} exchanges in total.`, 'good');
-  else setStatus((out && out.reason) || 'Could not read the chat.', 'bad');
+  if (out && out.ok) {
+    const whole = out.complete === false ? ' (as far back as it would go)' : ' back to the first message';
+    setStatus(`Loaded ${out.total} exchanges${whole}.`, 'good');
+  } else {
+    setStatus((out && out.reason) || 'Could not load the history.', 'bad');
+  }
   await refresh();
 });
 
@@ -280,7 +329,20 @@ ui.forget.addEventListener('click', async () => {
 
 /* -------------------------------------------------------------------- start */
 
+function showVersion() {
+  // Reading it from the loaded manifest is the only way to be sure which build
+  // the browser is actually running after a reload.
+  try {
+    const v = chrome.runtime.getManifest().version;
+    ui.version.textContent = 'v' + v;
+    ui.version.title = 'Loaded build: v' + v;
+  } catch (_) {
+    ui.version.textContent = '';
+  }
+}
+
 (async () => {
+  showVersion();
   const tab = await activeTab();
   if (tab && tab.url && tab.url.startsWith('https://gemini.google.com/')) tabId = tab.id;
   await refresh();

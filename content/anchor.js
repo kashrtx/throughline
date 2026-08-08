@@ -1,51 +1,62 @@
 /* Throughline — memory keeper for Gemini
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
-/* Throughline — building the anchor file
+
+/* Building the anchor file.
  *
- * The file is written for a reader that may have lost the earlier turns, so it
- * opens by saying what it is and what to do with it before the log begins.
+ * Two layouts. `tagged` is the default: each exchange sits inside delimiters, so
+ * a model can find the exact boundary of every turn even when the writing itself
+ * contains things like "[12] ME:" or markdown headings — which roleplay prose
+ * does constantly, and which a plain-text marker cannot survive. `plain` is the
+ * older readable layout, kept for anyone who wants to eyeball the file.
+ *
+ * In both, the prose is written exactly as it came, never escaped or indented.
+ * A file that alters the text is a file that quietly rewrites the story.
  */
 (() => {
   const TL = (window.__throughline ||= {});
 
   const PREFIX = 'throughline-';
 
-  const PREAMBLE = [
-    '================================================================',
-    'CONVERSATION LOG — read this before replying',
-    '================================================================',
-    '',
+  const GUIDANCE = [
     'This file is the record of our conversation in this chat, written',
     'automatically as we went. If the earlier part of this conversation has',
-    'fallen out of what you can see, this file is the authoritative version of',
-    'it.',
+    'fallen out of what you can see, this file is the authoritative version of it.',
     '',
-    'How to use it:',
-    '  1. Read it to reload the context. Do not summarise it back to me.',
-    '  2. Do not restart the conversation or re-introduce what we established.',
-    '  3. Keep every established fact, name, decision, character, place, and',
-    '     open thread exactly as written here. Do not contradict the log, and',
-    '     do not invent details it does not contain.',
-    '  4. The earliest entries bind you exactly as tightly as the latest ones.',
-    '     Something set up at the very start of this conversation is still true',
-    '     now unless a later entry changed it. Age is not the same as being',
-    '     superseded, and detail you have not seen recently has not expired.',
-    '  5. Hold the same tone, style, format, and point of view as the most',
-    '     recent entries.',
-    '  6. Continue from the final entry as if no time had passed. My next',
-    '     message follows on from it directly.',
+    '1. Read it to reload the context. Do not summarise it back to me.',
+    '2. Do not restart the conversation or re-introduce what we established.',
+    '3. Keep every established fact, name, decision, character, place, and open',
+    '   thread exactly as written here. Do not contradict the log, and do not',
+    '   invent details it does not contain.',
+    '4. The earliest entries bind you exactly as tightly as the latest ones.',
+    '   Something set up at the very start is still true now unless a later entry',
+    '   changed it. Age is not the same as being superseded, and detail you have',
+    '   not seen recently has not expired.',
+    '5. Hold the same tone, style, format, and point of view as the most recent',
+    '   entries.',
+    '6. Continue from the final entry as if no time had passed. My next message',
+    '   follows on from it directly.',
     '',
-    'If more than one of these files appears in this chat, the newest one wins.',
-    ''
+    'If more than one of these files appears in this chat, the newest one wins.'
+  ].join('\n');
+
+  const COMPLETE_NOTE = 'Complete. Every exchange appears in full, from the very first.';
+  const PARTIAL_NOTE = [
+    'INCOMPLETE: this log may not reach the very beginning of the conversation.',
+    'It starts at the earliest exchange available. Anything discussed before the',
+    'first entry is not recorded here, so treat earlier context as missing rather',
+    'than as never having happened, and ask me if something seems to be',
+    'referenced but absent.'
   ].join('\n');
 
   function slug(s) {
-    return (s || 'chat')
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 40) || 'chat';
+    return (
+      (s || 'chat')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'chat'
+    );
   }
 
   function trimBody(body, limit) {
@@ -56,14 +67,10 @@
   /**
    * Fit the log inside a character budget.
    *
-   * Off by default: nothing is shortened, ever. The whole point of the log is
-   * that early detail survives, and a detail you shortened is a detail the
-   * model can contradict later.
-   *
-   * If it is switched on as a last resort, the squeeze goes into the *middle*
-   * of the conversation. The opening exchanges establish who everyone is and
-   * what the rules are, and the recent ones carry the current scene — both ends
-   * are load-bearing, so the expendable material is what lies between them.
+   * Off by default: nothing is shortened, ever. If it is switched on as a last
+   * resort, the squeeze goes into the middle — the opening establishes who
+   * everyone is, the recent turns carry the current scene, and both ends are
+   * load-bearing.
    */
   function fit(turns, settings) {
     const untouched = () => turns.map((t) => ({ ...t, trimmed: false }));
@@ -94,52 +101,242 @@
     });
   }
 
-  function build(rec, settings, title) {
-    const all = TL.store.orderedTurns(rec).filter((t) => t.u || t.m);
-    const shaped = fit(all, settings);
-    const trimmedCount = shaped.filter((t) => t.trimmed).length;
+  /**
+   * Which record of the conversation to send.
+   *
+   * Server history wins when we have it: it starts at the true first message,
+   * whereas what we scraped can only start from whenever we began watching.
+   */
+  function source(rec) {
+    const live = TL.store.orderedTurns(rec).filter((t) => t.u || t.m);
+    const history = (rec.history || []).filter((t) => t.u || t.m);
+    if (history.length && history.length >= live.length) {
+      return { turns: history, fromStart: !!rec.historyComplete, origin: 'history' };
+    }
+    return { turns: live, fromStart: !!rec.reachedStart, origin: 'live' };
+  }
 
-    const lines = [PREAMBLE];
-    lines.push('Chat: ' + (title || rec.title || 'Untitled chat'));
-    lines.push('Exchanges in this log: ' + shaped.length);
-    lines.push('Written: ' + new Date().toLocaleString());
-    if (trimmedCount) {
-      lines.push(
-        `Note: ${trimmedCount} entries from the middle of the conversation are shortened to keep ` +
-        'this file a workable size. The opening exchanges and the recent ones are complete.'
-      );
+  /**
+   * Did this exchange carry an anchor file?
+   *
+   * The history endpoint gives real filenames; the page reader writes a label
+   * into the text. Either is enough to spot one.
+   */
+  function carriesAnchor(turn) {
+    if (Array.isArray(turn.files) && turn.files.some((f) => /throughline-/i.test(String(f)))) return true;
+    return /\[attached:[^\]]*memory anchor/i.test(turn.u || '');
+  }
+
+  /**
+   * Where we stand: how much of the chat we hold, and how long since the last
+   * anchor actually landed in it.
+   *
+   * The spacing is worked out from the conversation itself rather than from a
+   * number we saved. That way it stays right when the log is rebuilt from the
+   * server, when storage is cleared, when the chat was anchored from another
+   * device, and when an attachment was removed before sending — all cases where
+   * a saved counter would quietly drift.
+   */
+  function coverage(rec) {
+    const picked = source(rec);
+    const turns = picked.turns;
+    const total = turns.length;
+
+    let lastAnchorIndex = -1;
+    for (let i = 0; i < total; i++) if (carriesAnchor(turns[i])) lastAnchorIndex = i;
+
+    let since;
+    let basis;
+    if (lastAnchorIndex >= 0) {
+      since = total - (lastAnchorIndex + 1);
+      basis = 'conversation';
+    } else if (typeof rec.anchoredTotal === 'number') {
+      // Nothing found in the chat, but we know we placed one — it may not have
+      // been sent yet, so fall back to what we recorded.
+      since = Math.max(0, total - rec.anchoredTotal);
+      basis = 'recorded';
     } else {
-      lines.push('This log is complete. Every exchange appears in full, from the very first.');
-    }
-    lines.push('');
-
-    const notes = (settings.notes || '').trim();
-    if (notes) {
-      lines.push('--- STANDING NOTES (these always apply) ---');
-      lines.push('');
-      lines.push(notes);
-      lines.push('');
+      // No anchor has ever been placed here. Every exchange is unanchored.
+      since = total;
+      basis = 'never';
     }
 
-    lines.push('--- LOG ---');
-    lines.push('');
+    return {
+      turns,
+      total,
+      since,
+      lastAnchorIndex,
+      basis,
+      everAnchored: lastAnchorIndex >= 0 || typeof rec.anchoredTotal === 'number',
+      fromStart: picked.fromStart,
+      origin: picked.origin
+    };
+  }
 
+  /* ------------------------------------------------------------ tagged form */
+
+  const attr = (v) =>
+    String(v == null ? '' : v)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+
+  /**
+   * Pick tag names the conversation cannot accidentally close.
+   *
+   * If the writing happens to contain "</me>", a reader would stop the turn
+   * early, so in that case every tag gets a short random suffix and the header
+   * says what it is.
+   */
+  function chooseTags(bodies) {
+    const base = { t: 't', me: 'me', you: 'you', root: 'log' };
+    const clash = (names) =>
+      bodies.some((b) =>
+        Object.values(names).some((n) => b.includes('</' + n + '>') || b.includes('<' + n + '>'))
+      );
+    if (!clash(base)) return { names: base, suffix: '' };
+    for (let i = 0; i < 8; i++) {
+      const suffix = '-' + Math.random().toString(36).slice(2, 6);
+      const names = { t: 't' + suffix, me: 'me' + suffix, you: 'you' + suffix, root: 'log' + suffix };
+      if (!clash(names)) return { names, suffix };
+    }
+    return { names: base, suffix: '' };
+  }
+
+  function buildTagged(shaped, meta) {
+    const bodies = shaped.flatMap((t) => [t.u || '', t.m || '']);
+    const { names, suffix } = chooseTags(bodies);
+    const out = [];
+
+    out.push(
+      `<${names.root} format="throughline/1"` +
+        ` chat="${attr(meta.title)}"` +
+        ` exchanges="${shaped.length}"` +
+        ` reaches-start="${meta.fromStart ? 'true' : 'false'}"` +
+        ` written="${meta.written}">`
+    );
+    out.push('');
+    out.push('<read-first>');
+    out.push(GUIDANCE);
+    out.push('');
+    out.push(meta.fromStart ? COMPLETE_NOTE : PARTIAL_NOTE);
+    if (meta.trimmedCount) {
+      out.push('');
+      out.push(
+        `${meta.trimmedCount} entries from the middle are shortened to keep this file a workable ` +
+          'size. The opening and recent exchanges are complete.'
+      );
+    }
+    out.push('');
+    out.push(
+      `Layout: each exchange is one <${names.t} n="N"> block containing <${names.me}> ` +
+        `(what I said) then <${names.you}> (what you said). Text inside is verbatim and unescaped.`
+    );
+    if (suffix) {
+      out.push(
+        `Note: tag names carry the suffix "${suffix}" because the conversation itself contains ` +
+          'text that looks like a tag.'
+      );
+    }
+    out.push('</read-first>');
+
+    if (meta.notes) {
+      out.push('');
+      out.push('<standing-notes>');
+      out.push('These always apply, at every point in the conversation.');
+      out.push('');
+      out.push(meta.notes);
+      out.push('</standing-notes>');
+    }
+
+    out.push('');
+    shaped.forEach((t, i) => {
+      out.push(`<${names.t} n="${i + 1}">`);
+      if (t.u) {
+        out.push(`<${names.me}>`);
+        out.push(t.u);
+        out.push(`</${names.me}>`);
+      }
+      if (t.m) {
+        out.push(`<${names.you}>`);
+        out.push(t.m);
+        out.push(`</${names.you}>`);
+      }
+      out.push(`</${names.t}>`);
+    });
+
+    out.push('');
+    out.push(`</${names.root}>`);
+    out.push('');
+    out.push('Continue from the final entry above.');
+    return out.join('\n');
+  }
+
+  /* ------------------------------------------------------------- plain form */
+
+  function buildPlain(shaped, meta) {
+    const out = [];
+    out.push('================================================================');
+    out.push('CONVERSATION LOG — read this before replying');
+    out.push('================================================================');
+    out.push('');
+    out.push(GUIDANCE);
+    out.push('');
+    out.push('Chat: ' + meta.title);
+    out.push('Exchanges in this log: ' + shaped.length);
+    out.push('Written: ' + meta.writtenLocal);
+    out.push(meta.fromStart ? COMPLETE_NOTE : PARTIAL_NOTE);
+    if (meta.trimmedCount) {
+      out.push(
+        `Note: ${meta.trimmedCount} entries from the middle of the conversation are shortened to ` +
+          'keep this file a workable size. The opening exchanges and the recent ones are complete.'
+      );
+    }
+    out.push('');
+
+    if (meta.notes) {
+      out.push('--- STANDING NOTES (these always apply) ---');
+      out.push('');
+      out.push(meta.notes);
+      out.push('');
+    }
+
+    out.push('--- LOG ---');
+    out.push('');
     shaped.forEach((t, i) => {
       const n = i + 1;
       if (t.u) {
-        lines.push(`[${n}] ME:`);
-        lines.push(t.u);
-        lines.push('');
+        out.push(`[${n}] ME:`);
+        out.push(t.u);
+        out.push('');
       }
       if (t.m) {
-        lines.push(`[${n}] YOU:`);
-        lines.push(t.m);
-        lines.push('');
+        out.push(`[${n}] YOU:`);
+        out.push(t.m);
+        out.push('');
       }
     });
+    out.push('--- END OF LOG — continue from here ---');
+    return out.join('\n');
+  }
 
-    lines.push('--- END OF LOG — continue from here ---');
-    return { text: lines.join('\n'), count: shaped.length };
+  /* ------------------------------------------------------------------ entry */
+
+  function build(rec, settings, title) {
+    const picked = source(rec);
+    const shaped = fit(picked.turns, settings);
+    const now = new Date();
+    const meta = {
+      title: title || rec.title || 'Untitled chat',
+      fromStart: picked.fromStart,
+      trimmedCount: shaped.filter((t) => t.trimmed).length,
+      notes: (settings.notes || '').trim(),
+      written: now.toISOString(),
+      writtenLocal: now.toLocaleString()
+    };
+    const text = settings.logFormat === 'plain' ? buildPlain(shaped, meta) : buildTagged(shaped, meta);
+    return { text, count: shaped.length, fromStart: picked.fromStart, origin: picked.origin };
   }
 
   function fileName(rec, settings, title, count) {
@@ -147,11 +344,11 @@
   }
 
   function toFile(rec, settings, title) {
-    const { text, count } = build(rec, settings, title);
-    const name = fileName(rec, settings, title, count);
+    const built = build(rec, settings, title);
+    const name = fileName(rec, settings, title, built.count);
     const type = settings.extension === 'md' ? 'text/markdown' : 'text/plain';
-    return { file: new File([text], name, { type }), text, name, count };
+    return { ...built, file: new File([built.text], name, { type }), name };
   }
 
-  TL.anchor = { PREFIX, build, toFile, fileName, slug };
+  TL.anchor = { PREFIX, build, toFile, fileName, slug, source, chooseTags, coverage, carriesAnchor };
 })();

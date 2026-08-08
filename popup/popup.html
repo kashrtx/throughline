@@ -8,7 +8,7 @@
   <header class="bar">
     <div class="mark" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="titles">
-      <h1>Throughline</h1>
+      <h1>Throughline <span id="version" class="ver"></span></h1>
       <p id="scope">Reading this chat…</p>
     </div>
     <button id="power" class="switch" role="switch" aria-checked="true" aria-label="Keep the log">
@@ -57,7 +57,7 @@
     </section>
 
     <section class="extras">
-      <button id="backfill" class="link">Load older turns from this chat</button>
+      <button id="backfill" class="link">Load the full history for this chat</button>
       <details>
         <summary>More</summary>
         <div class="options">
@@ -68,6 +68,13 @@
           <label class="check">
             <input type="checkbox" id="showPill" />
             <span>Show the status pill on the page</span>
+          </label>
+          <label class="check inline">
+            <span>Log layout</span>
+            <select id="logFormat">
+              <option value="tagged">Tagged (for the model)</option>
+              <option value="plain">Plain (for reading)</option>
+            </select>
           </label>
           <label class="check inline">
             <span>File type</span>

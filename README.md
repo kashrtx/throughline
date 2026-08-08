@@ -30,6 +30,41 @@ own `extensions` page.
 
 ---
 
+## How it decides when to send a log
+
+It works this out from the conversation itself, not from a number it saved.
+
+Every anchor arrives in the chat as an attachment on one of your messages, so
+Throughline looks for the most recent message carrying one and counts the
+exchanges after it. That stays correct in all the situations a saved counter
+gets wrong: when the log is rebuilt from the server, when browser storage is
+cleared, when you anchored the chat from another machine, or when you removed the
+attachment before sending.
+
+If it finds no anchor anywhere in the chat, then *every* exchange is unlogged. So
+a long conversation you open for the first time crosses the threshold
+immediately and gets a complete log straight away, rather than waiting for
+another eight exchanges while it keeps forgetting. The panel says *"no log in
+this chat yet, adding one"* while that happens.
+
+## Updating it after a fix
+
+Because the extension is loaded from a folder, the browser reads whatever is in
+that folder — so pasting new files over the old ones is all that's needed. Two
+steps make the change take effect:
+
+1. Paste the new files into the folder you picked in **Load unpacked**.
+2. Go to `brave://extensions` and press **Reload** on the Throughline card.
+3. Reload any open Gemini tab. Content scripts are injected when a page loads,
+   so an already-open tab keeps running the old code until you refresh it.
+
+**Confirming you're on the new build:** the version sits next to the name at the
+top of the panel. It's read from the running extension, not written by hand, so
+if the number matches the release you just pasted in, the browser really is
+running it. If it still shows the old number, the Reload in step 2 didn't happen.
+
+Every fix ships with the version bumped, so this number is the check.
+
 ## Using it
 
 For most people there is nothing to configure. Open a chat and it starts
@@ -53,7 +88,7 @@ Click the Throughline icon in your toolbar.
 | **Standing notes** | Text pinned to the top of every anchor file |
 | **Attach now** | Attaches the log this instant, whatever the count |
 | **Save a copy** | Downloads the log as a file |
-| **Load older turns from this chat** | Scrolls back through a chat that started before you installed this, and records what it finds |
+| **Load the full history for this chat** | Fetches the chat from its very first message, however long ago it started |
 
 The tally marks show exchanges since the last anchor, struck through in fives.
 
@@ -73,6 +108,37 @@ For non-fiction work the same field holds project constraints, house style,
 naming conventions, or decisions that must not drift.
 
 ### Under "More"
+
+- **Log layout** — how the file is written.
+
+  **Tagged** (the default) wraps every exchange in delimiters:
+
+  ```
+  <log format="throughline/1" chat="…" exchanges="27" reaches-start="true" …>
+  <read-first> … instructions … </read-first>
+  <standing-notes> … </standing-notes>
+  <t n="1">
+  <me>
+  what you wrote, exactly as you wrote it
+  </me>
+  <you>
+  what Gemini wrote, exactly as it wrote it
+  </you>
+  </t>
+  ```
+
+  This is worth it for a reason beyond neatness. The old layout marked turns with
+  lines like `[2] ME:` — but roleplay prose contains that sort of thing all the
+  time, and a character who says *"--- END OF LOG ---"* could convince the model
+  the file had ended. Delimiters make every boundary unambiguous, and the header
+  states the exchange count and whether the log reaches the start so the model
+  can tell at a glance. It costs about 2% more characters than the plain layout,
+  measured, and nothing inside a turn is ever escaped or re-indented.
+
+  If the conversation itself contains something like `</me>`, the tags get a
+  short random suffix and the header says so, so the text never has to be altered.
+
+  **Plain** is the older layout, if you'd rather read the file yourself.
 
 - **Shorten the middle if the log gets too big to send** — **off, and it should
   stay off.** By default nothing is ever shortened: every exchange goes out in
@@ -103,6 +169,33 @@ fiction-specific. It works just as well for:
 
 ---
 
+## Edge cases it handles
+
+- **A chat that was long before you installed this.** Full history is fetched on
+  open and a log is attached at once.
+- **Browser storage cleared, or a new machine.** The spacing is read back out of
+  the chat, so it picks up where it left off.
+- **You removed the attachment before sending.** No anchor reaches the chat, so
+  it counts as unlogged and gets offered again.
+- **Two tabs open on the same chat.** Before anchoring, each tab re-reads what
+  the other may have just done.
+- **A reply still streaming in.** Anchoring waits for it to finish.
+- **The page still loading.** Nothing is attached for the first few seconds,
+  so it can't fire before the composer exists.
+- **Gem pages.** `/gem/<id>` is a Gem's landing page and is ignored; a chat
+  inside a Gem is treated as a chat.
+- **Roleplay prose containing `[2] ME:` or `</me>`.** The tagged layout keeps
+  turn boundaries unambiguous and never alters your text.
+- **Gemini's hidden "You said" labels.** Removed, so they don't end up in the log.
+
+## Known limitation
+
+The history endpoint is Google's own internal one. It is not documented and not
+promised to anyone, so a future Gemini update could change its shape. If that
+happens, Throughline falls back to reading the page and the panel will tell you
+it can't reach the start. Nothing is lost when this happens — the log you have
+is still saved and still sent.
+
 ## Your data stays on your machine
 
 Everything is stored locally in the browser, through the extension's own
@@ -125,8 +218,18 @@ wasn't ready. Your log is safe either way — open the panel, click **Save a
 copy**, and drag the file into Gemini yourself. Then let me know so the
 selectors can be updated.
 
-**An old chat only shows recent exchanges.** That chat predates the extension.
-Open it, scroll to the bottom, then use **Load older turns from this chat**.
+**An old chat only shows recent exchanges.** This should sort itself out:
+Throughline asks for the full history automatically whenever it opens a chat,
+including one that has been running for weeks, and retries a few times if the
+first attempt comes back empty. The panel says *"Loading this chat from the
+beginning…"* while it works. If it doesn't get there, click **Load the full
+history for this chat**. Throughline asks Gemini for the conversation from its first message
+and pages back through the whole thing, so it doesn't matter how much of it the
+page has loaded or when you installed the extension.
+
+The panel tells you where you stand. If it says *"Doesn't reach the start yet"*
+in red, the next anchor would be missing the opening — load the full history
+first. Once it says *"Complete from message one"* you're covered.
 
 **Gemini re-summarises the scene after an anchor.** The file asks it not to. If
 it does anyway, add a line to your standing notes: *"Never recap. Continue
@@ -179,9 +282,20 @@ icons/
 
 A few decisions worth knowing about:
 
-- **Turns are recorded as they appear, not scraped later.** This is the whole
-  point. Nothing depends on old turns still being in the page, which is what
-  makes it survive Gemini dropping them.
+- **History comes from Gemini's own endpoint, not the page.** Reading the DOM can
+  only ever show what has loaded, which is why a chat you joined late used to
+  start halfway through. Gemini fills its own scrollback by calling an internal
+  endpoint (`hNvQHb` on `batchexecute`) with a cursor, so Throughline asks the
+  same endpoint the same question and pages back to the first message. It also
+  returns Markdown directly, so there is no interface text to strip. This is an
+  undocumented internal endpoint and may change without notice; every step is
+  defensive and any failure falls back to reading the page.
+- **Live turns are still recorded as they appear**, as a safety net for when the
+  history endpoint is unavailable.
+- **Coverage is never overstated.** The file only claims to be complete when
+  Throughline actually knows it reached the first message — either because the
+  history fetch got there, or because it watched the chat from its opening
+  message. Otherwise it says so, in the file and in the panel.
 - **The log is complete by default and trimming is opt-in.** A detail you
   shortened is a detail the model can contradict later. When trimming is
   switched on, the squeeze goes into the middle rather than the oldest entries,

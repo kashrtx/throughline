@@ -13,6 +13,7 @@
     enabled: true,
     every: 8,             // exchanges between anchors
     extension: 'txt',     // txt is the safest thing to hand Gemini's uploader
+    logFormat: 'tagged',  // 'tagged' for machines, 'plain' for eyeballs
     showPill: true,
     notes: '',
     trimOlder: false,     // off: the log goes out complete, always

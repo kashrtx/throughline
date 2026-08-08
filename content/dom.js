@@ -17,6 +17,12 @@
     userFiles: ['[data-test-id="file-name"]', '.file-name', '.new-file-name'],
     userFileFallback: 'uploader-file-preview-container, uploader-file-preview',
     modelTurn: 'model-response',
+    // Screen-reader-only labels ("You said", "Gemini said") live in the markup
+    // and are invisible on screen, so they leak into naive text extraction.
+    hiddenText: [
+      '.cdk-visually-hidden', '.visually-hidden', '.sr-only', '.screen-reader-only',
+      '.a11y-only', '[class*="visually-hidden"]', '.cdk-live-announcer-element'
+    ].join(','),
     modelBody: [
       'message-content .markdown',
       'message-content .model-response-text',
@@ -51,6 +57,10 @@
     stopButton: 'button[aria-label*="Stop" i], .stop-icon, button[aria-label*="Cancel" i]'
   };
 
+  // How an anchor attachment is written into the log. Both the page reader and
+  // the history reader use it, and the spacing check looks for it.
+  const ANCHOR_LABEL = 'memory anchor';
+
   const first = (root, list) => {
     for (const s of list) {
       const found = root.querySelector(s);
@@ -59,18 +69,34 @@
     return null;
   };
 
-  function conversationId() {
-    const parts = location.pathname.split('/').filter(Boolean);
+  /** @param {string} [pathname] defaults to the current URL; passed in for tests */
+  function conversationId(pathname) {
+    const parts = String(pathname === undefined ? location.pathname : pathname)
+      .split('/')
+      .filter(Boolean);
     const last = parts[parts.length - 1] || '';
-    if (!last || ['app', 'chat', 'gem', 'gems'].includes(last)) return null;
+    if (!last || ['app', 'chat', 'gem', 'gems', 'library', 'search'].includes(last)) return null;
+    // /gem/<gemId> is a Gem's landing page, not a conversation. A real chat
+    // inside a Gem is /gem/<gemId>/<chatId>, so a lone id after /gem is not one.
+    if (parts[0] === 'gem' && parts.length < 3) return null;
     if (!/^[0-9a-z_-]{6,}$/i.test(last)) return null;
     return last;
   }
 
+  /**
+   * The chat's name, without the browser tab furniture.
+   *
+   * Gemini appends its own product name, and it varies: "- Google Gemini",
+   * "- Gemini", "| Gemini". Left in, it ends up in the file header and in the
+   * anchor's filename.
+   */
   function chatTitle() {
-    const raw = (document.title || '').trim();
-    const cleaned = raw.replace(/^Gemini\s*[-–—]\s*/i, '').replace(/\s*[-–—]\s*Gemini$/i, '');
-    if (cleaned && !/^gemini$/i.test(cleaned)) return cleaned;
+    let t = (document.title || '').trim();
+    t = t.replace(/^\s*(?:Google\s+)?Gemini\s*[-–—|:]\s*/i, '');
+    t = t.replace(/\s*[-–—|]\s*(?:Google\s+)?Gemini\s*$/i, '');
+    t = t.replace(/\s*[-–—|]\s*Google\s*$/i, '');
+    t = t.trim();
+    if (t && !/^(?:google\s*)?gemini$/i.test(t)) return t;
     return 'Untitled chat';
   }
 
@@ -88,11 +114,29 @@
     return !model || !model.textContent.trim();
   }
 
+  /** Drop interface furniture and anything only a screen reader should hear. */
+  function scrub(clone) {
+    clone.querySelectorAll(SEL.hiddenText).forEach((n) => n.remove());
+    return clone;
+  }
+
+  /**
+   * Gemini labels each turn for screen readers, and those labels sit in the
+   * markup as real text. Belt and braces: remove the elements, then shave off
+   * any label that still made it to the front of the string.
+   */
+  function stripSpokenLabel(text) {
+    return text
+      .replace(/^\s*(?:you\s+said|you\s+asked|your\s+message|prompt)\s*[:.]?\s*\n+/i, '')
+      .replace(/^\s*(?:gemini\s+said|gemini\s+response|model\s+response)\s*[:.]?\s*\n+/i, '')
+      .trim();
+  }
+
   function readUser(userEl) {
     const body = first(userEl, SEL.userBody) || userEl;
-    const clone = body.cloneNode(true);
+    const clone = scrub(body.cloneNode(true));
     clone.querySelectorAll('button, mat-icon, .buttons').forEach((n) => n.remove());
-    let out = TL.htmlToMarkdown(clone);
+    let out = stripSpokenLabel(TL.htmlToMarkdown(clone));
 
     const names = new Set();
     for (const s of SEL.userFiles) {
@@ -104,7 +148,7 @@
     if (!names.size && userEl.querySelector(SEL.userFileFallback)) names.add('attachment');
     if (names.size) {
       const listed = [...names]
-        .map((n) => (n.startsWith('throughline-') ? 'memory anchor' : n))
+        .map((n) => (/throughline-/i.test(n) ? ANCHOR_LABEL : n))
         .join(', ');
       out += (out ? '\n\n' : '') + `[attached: ${listed}]`;
     }
@@ -113,7 +157,7 @@
 
   function readModel(modelEl) {
     const body = first(modelEl, SEL.modelBody) || modelEl;
-    const clone = body.cloneNode(true);
+    const clone = scrub(body.cloneNode(true));
     // Tag code fences with their language before we strip the decoration bar.
     clone.querySelectorAll('code-block').forEach((block) => {
       const label = block.querySelector('.code-block-decoration span, [data-test-id="code-block-language"]');
@@ -124,7 +168,7 @@
       }
     });
     clone.querySelectorAll(SEL.modelNoise).forEach((n) => n.remove());
-    return TL.htmlToMarkdown(clone);
+    return stripSpokenLabel(TL.htmlToMarkdown(clone));
   }
 
   /**
@@ -194,6 +238,8 @@
     scroller,
     isStreaming,
     readTurns,
+    stripSpokenLabel,
+    ANCHOR_LABEL,
     dropTargets,
     composer,
     attachedFileNames
