@@ -187,6 +187,18 @@ The count shown is the server history **plus** anything sent since it was
 fetched — the two are lined up on the last exchange they share. Earlier versions
 used history alone, which meant the number sat still while you kept chatting.
 
+## It won't spam the composer
+
+Once the threshold is crossed it stays crossed until the anchor is actually sent,
+so three separate guards stop it trying over and over:
+
+- If anything is already attached in the composer, it doesn't add another.
+- It knows its own file even when the label is unreadable, so a second attempt
+  recognises it rather than re-uploading.
+- Repeated failures back off — a minute, then two, then five — instead of
+  hammering. The pause clears the instant the anchor is sent, so the next one is
+  never delayed.
+
 ## Edge cases it handles
 
 - **A chat that was long before you installed this.** Full history is fetched on
@@ -243,10 +255,16 @@ click **Save a copy**, and drag the file into Gemini yourself. The message names
 which routes were tried (`file input, drop, paste, upload menu`), which is the
 useful detail if it needs fixing.
 
-There are four ways it tries to put the file in the composer, in order, and each
-one is confirmed by watching for the file's chip to appear before it counts as
-having worked. A route that quietly does nothing falls through to the next one
-rather than being reported as a success.
+There are four ways it tries to put the file in the composer, in order. Success
+is confirmed by watching the **number** of attachments in the composer go up —
+not by reading the filename, because the composer shortens long names in the
+middle ("throughlin...-exchanges") and the visible label doesn't even contain the
+word "throughline". Matching on the name meant a successful attach looked like a
+failure, so all four routes fired and Gemini complained about duplicates.
+
+Between routes it re-checks, because uploading isn't instant and a slow one can
+land after a route has given up. A route that quietly does nothing still falls
+through to the next rather than being reported as success.
 
 **An old chat only shows recent exchanges.** This should sort itself out:
 Throughline asks for the full history automatically whenever it opens a chat,

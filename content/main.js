@@ -21,6 +21,8 @@
   let dirty = false;
   let attaching = false;
   let backfilling = false;
+  let lastAttemptAt = 0;
+  let failedAttempts = 0;
   let lastPath = location.pathname;
   const startedAt = Date.now();
   const SETTLE_IN_MS = 4000; // let the page finish booting before anchoring
@@ -135,6 +137,14 @@
     merged.title = TL.dom.chatTitle();
     rec = merged;
     statsStale = true;
+    // An empty composer means whatever we placed has been sent. That clears the
+    // pause between attempts, so the next anchor can go the moment it's due
+    // rather than waiting out a cooldown meant for failures.
+    if (TL.dom.attachmentCount() === 0) {
+      TL.attach.forgetPlaced();
+      lastAttemptAt = 0;
+      failedAttempts = 0;
+    }
     if (changed) {
       dirty = true;
       TL.pill.beat();
@@ -220,8 +230,18 @@
     if (Date.now() - startedAt < SETTLE_IN_MS) return;
     if (TL.dom.isStreaming()) return;
 
+    // Something is already waiting in the composer — don't pile another on top.
+    if (TL.dom.attachmentCount() > 0) return;
+
+    // Once due, the threshold stays crossed until the anchor is actually sent, so
+    // without a pause between attempts this would fire on every single check.
+    // Repeated failures back off further rather than hammering the composer.
+    const wait = failedAttempts ? Math.min(60000 * failedAttempts, 300000) : 45000;
+    if (Date.now() - lastAttemptAt < wait) return;
+
     const { since, logged, everAnchored } = counts();
     if (!logged || since < settings.every) return;
+    lastAttemptAt = Date.now();
 
     // When a chat has never been anchored, `since` is its whole length — so a
     // chat that was already long when we arrived crosses the threshold on the
@@ -254,6 +274,7 @@
 
       const result = await TL.attach.attach(built.file);
       if (result.ok) {
+        failedAttempts = 0;
         rec.anchoredAt = counts().logged;
         // What the file actually covers, which is what the next anchor is
         // measured against.
@@ -273,6 +294,7 @@
               `type as normal and send.`
         );
       } else {
+        failedAttempts++;
         TL.pill.say(
           `<b>Couldn't attach the file.</b> Tried ${(result.tried || []).join(', ') || 'every route'}. ` +
           `The log is safe — open Throughline, use “Save a copy”, then drag it in.`,

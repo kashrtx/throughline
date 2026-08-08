@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Throughline \u2014 memory keeper for Gemini",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Logs your Gemini chat turn by turn and quietly re-attaches it as a file, so long conversations stop losing the thread.",
   "author": "Kaushal Bhingaradia",
   "permissions": [

@@ -18,35 +18,50 @@
     return dt;
   }
 
-  function shortName(name) {
-    // Chips often truncate, so match on a distinctive leading slice.
-    return name.slice(0, 18);
+  // What we last put in the composer, so a second attempt can tell that the file
+  // is already sitting there even though the chip's label is unrecognisable.
+  let placed = { name: '', at: 0 };
+
+  function namedInComposer(name) {
+    return TL.dom.attachedFileNames().some((n) => n === name || n.includes(name));
   }
 
+  /**
+   * Is our file already waiting in the composer?
+   *
+   * The composer shortens the middle of long filenames, so the visible label is
+   * no help. Instead: if we placed this exact file recently and something is
+   * still attached, it's ours.
+   */
   function alreadyAttached(name) {
-    const needle = shortName(name);
-    return TL.dom
-      .attachedFileNames()
-      .some((n) => n.includes(needle) || n.includes(TL.anchor.PREFIX));
+    if (namedInComposer(name)) return true;
+    const recent = placed.name === name && Date.now() - placed.at < 20 * 60 * 1000;
+    return recent && TL.dom.attachmentCount() > 0;
   }
 
-  async function confirm(name, ms) {
+  /**
+   * Wait for the number of attachments to grow.
+   *
+   * Uploading takes a moment, so this polls quickly rather than guessing a delay,
+   * and gives up in a few seconds so a dead route doesn't hold everything up.
+   */
+  async function grew(before, ms) {
     const until = Date.now() + ms;
     while (Date.now() < until) {
-      if (alreadyAttached(name)) return true;
-      await sleep(150);
+      if (TL.dom.attachmentCount() > before) return true;
+      await sleep(100);
     }
     return false;
   }
 
-  async function viaFileInput(file) {
+  async function viaFileInput(file, before) {
     const inputs = Array.from(document.querySelectorAll('input[type="file"]'));
     for (const input of inputs) {
       try {
         input.files = transferFor(file).files;
         input.dispatchEvent(new Event('input', { bubbles: true }));
         input.dispatchEvent(new Event('change', { bubbles: true }));
-        if (await confirm(file.name, 2500)) return 'file input';
+        if (await grew(before, 4000)) return 'file input';
       } catch (_) {
         /* some inputs refuse assignment; move on */
       }
@@ -54,7 +69,7 @@
     return null;
   }
 
-  async function viaDrop(file) {
+  async function viaDrop(file, before) {
     for (const zone of TL.dom.dropTargets()) {
       const dt = transferFor(file);
       const opts = { bubbles: true, cancelable: true, composed: true, dataTransfer: dt };
@@ -62,7 +77,7 @@
         zone.dispatchEvent(new DragEvent('dragenter', opts));
         zone.dispatchEvent(new DragEvent('dragover', opts));
         zone.dispatchEvent(new DragEvent('drop', opts));
-        if (await confirm(file.name, 2500)) return 'drop';
+        if (await grew(before, 3000)) return 'drop';
       } catch (_) {
         /* fall through */
       }
@@ -70,7 +85,7 @@
     return null;
   }
 
-  async function viaPaste(file) {
+  async function viaPaste(file, before) {
     const editor = TL.dom.composer();
     // Some handlers listen on the editor, others on the document, so try both.
     for (const target of [editor, document]) {
@@ -84,7 +99,7 @@
             clipboardData: transferFor(file)
           })
         );
-        if (await confirm(file.name, 2500)) return 'paste';
+        if (await grew(before, 3000)) return 'paste';
       } catch (_) {
         /* fall through */
       }
@@ -97,8 +112,8 @@
    * put a file input in the page, then hand the file to that input and close the
    * menu again. Only the menu is opened — no file dialog is triggered.
    */
-  async function viaUploadMenu(file) {
-    const before = new Set(document.querySelectorAll('input[type="file"]'));
+  async function viaUploadMenu(file, before) {
+    const known = new Set(document.querySelectorAll('input[type="file"]'));
     const opener = document.querySelector(
       'button[aria-label*="Upload" i], button[aria-label*="add files" i], simplified-input-menu button'
     );
@@ -107,14 +122,14 @@
       opener.click();
       await sleep(500);
       const fresh = Array.from(document.querySelectorAll('input[type="file"]')).filter(
-        (i) => !before.has(i)
+        (i) => !known.has(i)
       );
       for (const input of fresh) {
         try {
           input.files = transferFor(file).files;
           input.dispatchEvent(new Event('input', { bubbles: true }));
           input.dispatchEvent(new Event('change', { bubbles: true }));
-          if (await confirm(file.name, 2500)) return 'upload menu';
+          if (await grew(before, 3000)) return 'upload menu';
         } catch (_) {
           /* try the next one */
         }
@@ -139,13 +154,33 @@
    */
   async function attach(file) {
     if (alreadyAttached(file.name)) return { ok: true, how: 'already there' };
+
+    const before = TL.dom.attachmentCount();
     const tried = [];
+    const succeeded = (how) => {
+      placed = { name: file.name, at: Date.now() };
+      return { ok: true, how, tried };
+    };
+
     for (const route of [viaFileInput, viaDrop, viaPaste, viaUploadMenu]) {
-      const how = await route(file);
-      if (how) return { ok: true, how, tried };
+      // A slow upload may have landed after the previous route gave up. Check
+      // before firing another one, or the same file gets attached twice and
+      // Gemini rejects the duplicate.
+      if (TL.dom.attachmentCount() > before) return succeeded(tried.pop() || 'a moment later');
+
+      const how = await route(file, before);
+      if (how) return succeeded(how);
       tried.push(route.name.replace(/^via/, '').toLowerCase());
     }
+
+    // One last look, in case the very last route landed late.
+    if (TL.dom.attachmentCount() > before) return succeeded('upload menu');
     return { ok: false, tried };
+  }
+
+  /** Forget what we placed — used once the message has been sent. */
+  function forgetPlaced() {
+    placed = { name: '', at: 0 };
   }
 
   function download(text, name, type) {
@@ -159,5 +194,5 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
-  TL.attach = { attach, download, alreadyAttached, sleep, confirm };
+  TL.attach = { attach, download, alreadyAttached, sleep, grew, forgetPlaced };
 })();

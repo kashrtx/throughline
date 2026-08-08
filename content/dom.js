@@ -267,17 +267,51 @@
    * was already attached when it wasn't — so it would report success and attach
    * nothing. Chips in the transcript are history, not a pending attachment.
    */
-  function attachedFileNames() {
-    const names = new Set();
+  /**
+   * The distinct attachment chips waiting in the composer.
+   *
+   * Counting them is the only dependable signal. The composer shortens long
+   * filenames in the middle — "throughlin...-exchanges" — so the displayed text
+   * doesn't even contain the word "throughline", and matching on the name told us
+   * nothing had attached when it had. A change in the number of chips can't lie.
+   */
+  function pendingAttachments() {
+    const found = new Set();
     for (const sel of SEL.attachmentChips) {
       document.querySelectorAll(sel).forEach((n) => {
-        // The one rule that matters: a chip inside the transcript is a record of
-        // a message already sent, not a file waiting to go. Counting those made
-        // the extension think an anchor was attached when it wasn't.
+        // A chip inside the transcript records a message already sent; only the
+        // composer holds files that are still waiting to go.
         if (insideHistory(n)) return;
-        const t = n.textContent.trim();
-        if (t) names.add(t);
+        if (!n.textContent.trim()) return; // an empty container sits on every turn
+        // Several selectors match parts of the same chip, so normalise to the
+        // outermost wrapper first.
+        const chip =
+          n.closest('user-query-file-preview, uploader-file-preview') ||
+          n.closest('.new-file-preview-container, [data-test-id="uploaded-file"]') ||
+          n;
+        found.add(chip);
       });
+    }
+    // Then drop anything nested inside another match, so one file is one chip.
+    const nodes = [...found];
+    return nodes.filter((n) => !nodes.some((other) => other !== n && other.contains(n)));
+  }
+
+  function attachmentCount() {
+    return pendingAttachments().length;
+  }
+
+  /** Names where we can get them: aria-label is full, visible text is truncated. */
+  function attachedFileNames() {
+    const names = new Set();
+    for (const chip of pendingAttachments()) {
+      const labelled = chip.matches('[aria-label]')
+        ? chip
+        : chip.querySelector('[aria-label]');
+      const label = labelled && (labelled.getAttribute('aria-label') || '').trim();
+      if (label && label.length < 300) names.add(label);
+      const text = chip.textContent.trim();
+      if (text) names.add(text);
     }
     return [...names];
   }
@@ -294,6 +328,8 @@
     dropTargets,
     composer,
     composerRegion,
+    pendingAttachments,
+    attachmentCount,
     attachedFileNames
   };
 })();
