@@ -191,6 +191,30 @@ fiction-specific. It works just as well for:
 
 ---
 
+## Power use
+
+There's a **Power use** setting under **More** — Auto, Battery saver, or Full
+speed. Auto turns the saver on for phones and tablets, which is what you want on
+a device that gets warm.
+
+What it changes:
+
+- **Nothing is checked while the tab is hidden.** Waking a sleeping processor
+  costs far more on a phone than the work itself, and nothing changes in a tab
+  you can't see. It catches up the instant you look at it again.
+- **Checks slow right down when the chat is quiet** — after 90 seconds of nothing
+  the gap between checks grows sixfold, and snaps back the moment anything moves.
+- **Phones check every 9 seconds rather than 3**, which is still well inside the
+  time it takes to read a reply.
+
+The thing that actually caused heat, though, was not the checking. Earlier
+versions **re-downloaded the entire conversation a few seconds after every
+message** — around 800 KB and a radio wakeup each time you spoke, which on a
+phone is far more expensive than any amount of arithmetic. It was also
+unnecessary: new messages are read from the page, and only lined up against the
+server's copy. History is now fetched when a chat is opened and before an anchor,
+and not otherwise.
+
 ## How it keeps up
 
 Three independent things keep the log current, so no single failure loses a

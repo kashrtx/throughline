@@ -146,11 +146,18 @@
       }
     }
 
-    // Nothing in common: trust whichever knows more.
+    // Nothing in common. The page is always a window on the *end* of the
+    // conversation, so whatever it holds came after everything the server told us
+    // — which happens when several messages arrive before the next history fetch.
+    // Ignoring them, as this used to, meant new messages stopped counting.
     if (pageAt === -1) {
-      return page.length > history.length
-        ? { turns: page, fromStart: !!rec.reachedStart, origin: 'page', pending: page.length }
-        : { turns: history, fromStart: !!rec.historyComplete, origin: 'history', pending: 0 };
+      return {
+        turns: history.concat(page),
+        fromStart: !!rec.historyComplete,
+        origin: 'history + page',
+        pending: page.length,
+        replaced: 0
+      };
     }
 
     // Everything after the shared point is laid over the server's copy rather than

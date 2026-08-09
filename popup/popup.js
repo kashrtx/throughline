@@ -15,7 +15,8 @@ const DEFAULTS = {
   keepOpening: 10,
   keepVerbatim: 14,
   maxConversations: 60,
-  debug: true
+  debug: true,
+  efficient: 'auto'
 };
 
 const el = (id) => document.getElementById(id);
@@ -39,6 +40,7 @@ const ui = {
   extension: el('extension'),
   logFormat: el('logFormat'),
   debug: el('debug'),
+  efficient: el('efficient'),
   version: el('version'),
   forget: el('forget'),
   status: el('status')
@@ -199,6 +201,7 @@ function render() {
   ui.extension.value = settings.extension;
   ui.logFormat.value = settings.logFormat || 'tagged';
   ui.debug.checked = settings.debug !== false;
+  ui.efficient.value = settings.efficient || 'auto';
 
   const usable = live && state.logged > 0;
   ui.anchor.disabled = !usable;
@@ -282,6 +285,16 @@ ui.notes.addEventListener('input', () => {
 
 ui.trimOlder.addEventListener('change', () => saveSettings({ trimOlder: ui.trimOlder.checked }));
 ui.showPill.addEventListener('change', () => saveSettings({ showPill: ui.showPill.checked }));
+ui.efficient.addEventListener('change', () => {
+  saveSettings({ efficient: ui.efficient.value });
+  setStatus(
+    ui.efficient.value === 'on'
+      ? 'Battery saver — checks less often.'
+      : ui.efficient.value === 'off'
+        ? 'Full speed — checks every few seconds.'
+        : 'Auto — battery saver on phones and tablets.'
+  );
+});
 ui.debug.addEventListener('change', () => {
   saveSettings({ debug: ui.debug.checked });
   setStatus(ui.debug.checked ? 'Reporting to the console.' : 'Console reporting off.');

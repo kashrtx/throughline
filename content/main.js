@@ -34,6 +34,28 @@
   let lastPath = location.pathname;
   const startedAt = Date.now();
   const SETTLE_IN_MS = 4000; // let the page finish booting before anchoring
+  const POLL_DESKTOP = 3000;
+  const POLL_SAVER = 9000;
+  const POLL_IDLE_FACTOR = 6;   // slow right down when nothing is happening
+  const IDLE_AFTER_MS = 90000;
+  let lastChangeAt = Date.now();
+  let pollTimer = null;
+
+  /** Battery saver: on by default on phones and tablets. */
+  function saving() {
+    if (settings.efficient === 'on') return true;
+    if (settings.efficient === 'off') return false;
+    return (
+      /Mobile|iPhone|iPad|iPod|Android|Silk/i.test(navigator.userAgent) ||
+      (navigator.maxTouchPoints || 0) > 1
+    );
+  }
+
+  function pollDelay() {
+    const base = saving() ? POLL_SAVER : POLL_DESKTOP;
+    const quiet = Date.now() - lastChangeAt > IDLE_AFTER_MS;
+    return quiet ? base * POLL_IDLE_FACTOR : base;
+  }
 
   const sleep = TL.attach.sleep;
 
@@ -173,7 +195,6 @@
       // later, so write it straight away. Mid-stream edits can wait.
       if (counts().logged > before) {
         await persist();
-        refreshHistorySoon();
       } else {
         persistSoon();
       }
@@ -192,13 +213,6 @@
 
   let historyBusy = false;
   let historyTries = 0;
-  let historyRefresh = null;
-
-  /** After a new exchange lands, top up from the server shortly afterwards. */
-  function refreshHistorySoon() {
-    clearTimeout(historyRefresh);
-    historyRefresh = setTimeout(() => syncHistory({ force: true }), 4000);
-  }
   const HISTORY_TTL = 20000; // don't re-ask the server more than once per 20s
   const HISTORY_RETRIES = 4;
 
@@ -386,7 +400,10 @@
    * but the work behind them is debounced and fingerprinted, so it's cheap.
    */
   function watchDom() {
-    const observer = new MutationObserver(() => tick());
+    const observer = new MutationObserver(() => {
+      lastChangeAt = Date.now(); // activity, so keep checking briskly
+      tick();
+    });
     // Deliberately not watching characterData: a streaming reply changes text
     // constantly and would fire this thousands of times for no benefit, since only
     // finished exchanges are recorded. New turns arrive as nodes, and the poll
@@ -403,12 +420,31 @@
    * cost you a message.
    */
   function watchByPolling() {
-    setInterval(async () => {
-      if (!settings.enabled || backfilling || attaching) return;
-      await switchChat();
-      await readPage();
-      await maybeAnchor();
-    }, 3000);
+    const run = async () => {
+      pollTimer = null;
+      try {
+        // Nothing changes in a tab you can't see, and waking a sleeping processor
+        // costs far more on a phone than the work itself.
+        if (!document.hidden && settings.enabled && !backfilling && !attaching) {
+          await switchChat();
+          await readPage();
+          await maybeAnchor();
+        }
+      } catch (err) {
+        TL.log.error('check failed', err && err.message);
+      } finally {
+        pollTimer = setTimeout(run, pollDelay());
+      }
+    };
+    pollTimer = setTimeout(run, pollDelay());
+
+    // Come straight back to life when the tab is looked at again.
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) return;
+      lastChangeAt = Date.now();
+      if (pollTimer) clearTimeout(pollTimer);
+      run();
+    });
   }
 
   function watchUrl() {
@@ -427,7 +463,8 @@
       };
     }
     window.addEventListener('popstate', () => setTimeout(check, 50));
-    setInterval(check, 1200);
+    // No timer here: pushState is patched above and the poll re-reads the address
+    // on every pass, so a heartbeat purely for the URL was a wasted wakeup.
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
@@ -523,7 +560,12 @@
   (async function start() {
     settings = await TL.store.getSettings();
     TL.log.setEnabled(settings.debug !== false);
-    TL.log.info(`v${buildVersion()} watching this tab`, { every: settings.every, layout: settings.logFormat });
+    TL.log.info(`v${buildVersion()} watching this tab`, {
+      every: settings.every,
+      layout: settings.logFormat,
+      batterySaver: saving(),
+      checkEvery: pollDelay() + 'ms'
+    });
     TL.pill.onClick(() => placeAnchor({ automatic: false }));
     await switchChat();
     // A chat we've never seen needs its past before the first anchor fires.

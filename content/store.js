@@ -21,7 +21,8 @@
     keepOpening: 10,      // establishing exchanges, protected from any squeeze
     keepVerbatim: 14,     // current scene, protected from any squeeze
     maxConversations: 60,
-    debug: true            // console logging, so it can be watched while it works
+    debug: true,           // console logging, so it can be watched while it works
+    efficient: 'auto'      // 'auto' | 'on' | 'off' — battery saver
   };
 
   const key = (cid) => 'chat:' + cid;
