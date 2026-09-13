@@ -220,6 +220,8 @@
       since = total - (lastAnchorIndex + 1);
       basis = 'conversation';
     } else if (typeof rec.anchoredTotal === 'number') {
+      // Only ever set once a file has actually gone out. A file merely sitting in
+      // the composer must not shorten the count, because it can still be removed.
       // Nothing found in the chat, but we know we placed one — it may not have
       // been sent yet, so fall back to what we recorded.
       since = Math.max(0, total - rec.anchoredTotal);

@@ -1,7 +1,7 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline, memory keeper for Gemini
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
-/* Throughline — popup */
+/* Throughline, popup */
 
 const DEFAULTS = {
   enabled: true,
@@ -31,6 +31,7 @@ const ui = {
   logged: el('logged'),
   chars: el('chars'),
   every: el('every'),
+  everyCustom: el('everyCustom'),
   notes: el('notes'),
   anchor: el('anchor'),
   save: el('save'),
@@ -128,7 +129,7 @@ function renderFidelity() {
     } else if (state.historyError) {
       note.innerHTML =
         `<b>Couldn't reach the start.</b> ${state.willSend} exchanges ready. ` +
-        `Retrying — or click “Load the full history” below.`;
+        `Retrying, or click “Load the full history” below.`;
     } else {
       note.innerHTML =
         `<b>Doesn't reach the start yet.</b> ${state.willSend} exchanges ready. ` +
@@ -141,12 +142,12 @@ function renderFidelity() {
   if (!settings.trimOlder) {
     note.className = 'fidelity';
     note.innerHTML =
-      `<b>Complete from message one</b> — ${state.willSend} exchanges, every one in full. ` +
+      `<b>Complete from message one</b>. ${state.willSend} exchanges, every one in full. ` +
       `Next file is checkpoint ${state.checkpoint || 1}, about ${kb} KB.`;
     if (state.chars > 1200000) {
       note.className = 'fidelity loud';
       note.innerHTML =
-        `<b>Complete log — now about ${kb} KB.</b> Still going out in full. This is a very long ` +
+        `<b>Complete log, now about ${kb} KB.</b> Still going out in full. This is a very long ` +
         `chat; raising the interval to 12 sends it less often. There's a fallback under More if ` +
         `Gemini starts refusing it.`;
     }
@@ -175,15 +176,18 @@ function render() {
   ui.tally.textContent = state.everAnchored
     ? `${state.since} of ${settings.every}`
     : `${state.since} unlogged`;
+  ui.tally.title = state.everAnchored
+    ? `${state.since} exchanges since checkpoint ${Math.max(1, (state.checkpoint || 1) - 1)}`
+    : 'No checkpoint has been sent in this chat yet';
 
   const ready = state.since >= settings.every;
   ui.verdict.textContent = !live
     ? ''
     : !state.everAnchored && state.willSend
-      ? '— no log in this chat yet, adding one'
+      ? 'no log in this chat yet, adding one'
       : ready
-        ? '— attaching on your next reply'
-        : `— ${settings.every - state.since} to go`;
+        ? 'attaching on your next reply'
+        : `${settings.every - state.since} to go`;
   ui.verdict.classList.toggle('ready', ready);
   ui.meterCard.classList.toggle('full', ready && live);
 
@@ -191,9 +195,15 @@ function render() {
   ui.chars.textContent = compact(state.chars);
   renderFidelity();
 
+  const presets = [...ui.every.querySelectorAll('button')].map((b) => Number(b.dataset.value));
+  const isPreset = presets.includes(settings.every);
   ui.every.querySelectorAll('button').forEach((b) => {
     b.setAttribute('aria-checked', String(Number(b.dataset.value) === settings.every));
   });
+  // The field shows the current number whether or not it came from a preset, so
+  // there is never any doubt about what is actually set.
+  if (document.activeElement !== ui.everyCustom) ui.everyCustom.value = String(settings.every);
+  ui.everyCustom.classList.toggle('active', !isPreset);
 
   if (document.activeElement !== ui.notes) ui.notes.value = settings.notes || '';
   ui.trimOlder.checked = !!settings.trimOlder;
@@ -220,7 +230,7 @@ async function refresh() {
     live = false;
     render();
     if (tabId != null) {
-      // We're on Gemini but nothing answered — the tab predates the install.
+      // We're on Gemini but nothing answered, the tab predates the install.
       ui.scope.textContent = 'Reload this tab to start';
       setStatus('Refresh the Gemini page once and Throughline will pick it up.');
     } else {
@@ -248,8 +258,8 @@ async function refresh() {
   ui.scope.textContent = state.logged
     ? state.title
     : status.hasChat
-      ? 'Watching — send a message to begin'
-      : 'New chat — the log starts with your first reply';
+      ? 'Watching, send a message to begin'
+      : 'New chat, the log starts with your first reply';
   render();
   if (!ui.status.textContent) {
     setStatus(
@@ -271,7 +281,33 @@ ui.every.addEventListener('click', (e) => {
   const button = e.target.closest('button[data-value]');
   if (!button) return;
   saveSettings({ every: Number(button.dataset.value) });
-  setStatus(`Anchoring every ${button.dataset.value} exchanges.`);
+  setStatus(`A checkpoint every ${button.dataset.value} exchanges.`);
+});
+
+/** Type any number you like; 1 to 200. */
+function applyCustomEvery(announce) {
+  const n = Math.round(Number(ui.everyCustom.value));
+  if (!Number.isFinite(n) || n < 1 || n > 200) return false;
+  if (n === settings.every) return true;
+  saveSettings({ every: n });
+  if (announce) setStatus(`A checkpoint every ${n} exchanges.`);
+  return true;
+}
+
+let everyTimer = null;
+ui.everyCustom.addEventListener('input', () => {
+  clearTimeout(everyTimer);
+  everyTimer = setTimeout(() => applyCustomEvery(true), 500);
+});
+ui.everyCustom.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  clearTimeout(everyTimer);
+  if (applyCustomEvery(true)) ui.everyCustom.blur();
+});
+ui.everyCustom.addEventListener('blur', () => {
+  clearTimeout(everyTimer);
+  // An empty or silly value snaps back rather than being saved.
+  if (!applyCustomEvery(false)) ui.everyCustom.value = String(settings.every);
 });
 
 let notesTimer = null;
@@ -289,10 +325,10 @@ ui.efficient.addEventListener('change', () => {
   saveSettings({ efficient: ui.efficient.value });
   setStatus(
     ui.efficient.value === 'on'
-      ? 'Battery saver — checks less often.'
+      ? 'Battery saver, checks less often.'
       : ui.efficient.value === 'off'
-        ? 'Full speed — checks every few seconds.'
-        : 'Auto — battery saver on phones and tablets.'
+        ? 'Full speed, checks every few seconds.'
+        : 'Auto, battery saver on phones and tablets.'
   );
 });
 ui.debug.addEventListener('change', () => {
@@ -304,8 +340,8 @@ ui.logFormat.addEventListener('change', () => {
   saveSettings({ logFormat: ui.logFormat.value });
   setStatus(
     ui.logFormat.value === 'tagged'
-      ? 'Using the tagged layout — clearer turn boundaries for the model.'
-      : 'Using the plain layout — easier for you to read.'
+      ? 'Using the tagged layout, clearer turn boundaries for the model.'
+      : 'Using the plain layout, easier for you to read.'
   );
 });
 
@@ -356,6 +392,66 @@ ui.forget.addEventListener('click', async () => {
 
 /* -------------------------------------------------------------------- start */
 
+const REPO = 'kashrtx/throughline';
+
+/** True when b is a newer version than a. */
+function isNewer(a, b) {
+  const pa = String(a).split('.').map(Number);
+  const pb = String(b).split('.').map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (y > x) return true;
+    if (y < x) return false;
+  }
+  return false;
+}
+
+/**
+ * Look for a newer release in the repo.
+ *
+ * An extension loaded from a folder cannot replace its own files, which is a
+ * sensible rule, so this can only tell you and link you there. Checked once a day
+ * and the result is remembered either way, so opening the panel does not hit the
+ * network every time.
+ */
+async function checkForUpdate() {
+  const box = el('update');
+  let mine = '0.0.0';
+  try {
+    mine = chrome.runtime.getManifest().version;
+  } catch (_) {
+    return;
+  }
+
+  const cached = await chrome.storage.local.get(['updateSeen', 'updateLatest']);
+  let latest = cached.updateLatest || '';
+  const fresh = cached.updateSeen && Date.now() - cached.updateSeen < 86400000;
+
+  if (!fresh) {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+        headers: { Accept: 'application/vnd.github+json' }
+      });
+      if (res.ok) {
+        const data = await res.json();
+        latest = String(data.tag_name || data.name || '').replace(/^v/i, '');
+      }
+    } catch (_) {
+      /* offline or rate limited; fall through and record the attempt */
+    }
+    await chrome.storage.local.set({ updateSeen: Date.now(), updateLatest: latest });
+  }
+
+  if (latest && isNewer(mine, latest)) {
+    box.innerHTML =
+      `<b>Version ${latest} is out</b> (you have ${mine}). Paste it over your folder, then ` +
+      `press Reload on the card. <a href="https://github.com/${REPO}/releases/latest" ` +
+      `target="_blank" rel="noreferrer">Open the release</a>`;
+    box.hidden = false;
+  }
+}
+
 function showVersion() {
   // Reading it from the loaded manifest is the only way to be sure which build
   // the browser is actually running after a reload.
@@ -370,6 +466,7 @@ function showVersion() {
 
 (async () => {
   showVersion();
+  checkForUpdate();
   const tab = await activeTab();
   if (tab && tab.url && tab.url.startsWith('https://gemini.google.com/')) tabId = tab.id;
   await refresh();

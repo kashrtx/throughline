@@ -182,6 +182,42 @@
       TL.attach.forgetPlaced();
       lastAttemptAt = 0;
       failedAttempts = 0;
+
+      if (rec.placedAt != null) {
+        // Three different things empty the composer and they need opposite
+        // answers. Whether the conversation moved on is the reliable tell, since
+        // it does not depend on recognising a file chip.
+        const cov = TL.anchor.coverage(rec);
+        const ourFileInChat = cov.lastAnchorIndex >= 0 && cov.lastAnchorIndex + 1 >= rec.placedAt;
+        const chatMovedOn = cov.total > rec.placedAt;
+
+        if (ourFileInChat) {
+          rec.anchoredTotal = cov.lastAnchorIndex + 1;
+          rec.removedAt = null;
+          TL.log.info('checkpoint sent with your message', { atExchange: cov.lastAnchorIndex + 1 });
+        } else if (chatMovedOn) {
+          // A message went out but our file is not visible in the chat. Rather
+          // than assume it made it, leave the count alone so another goes soon.
+          rec.removedAt = null;
+          TL.log.warn('could not confirm the checkpoint went out, will send another shortly');
+        } else {
+          // Still on the same exchange, so you took it off. Do not push another one
+          // straight away: that would fight you while you go back and edit. Wait
+          // until the conversation moves on, then put it back.
+          rec.removedAt = cov.total;
+          TL.log.warn('checkpoint removed before sending, will re-attach when you continue', {
+            atExchange: cov.total
+          });
+          TL.pill.say(
+            "<b>Log removed, so it has not gone out.</b> It will come back on your next " +
+            'message, or click the pill to add it now.',
+            { ms: 8000 }
+          );
+        }
+        rec.placedAt = null;
+        rec.placedName = '';
+        dirty = true;
+      }
     }
     if (changed) {
       dirty = true;
@@ -280,8 +316,16 @@
     const wait = failedAttempts ? Math.min(60000 * failedAttempts, 300000) : 45000;
     if (Date.now() - lastAttemptAt < wait) return;
 
-    const { since, logged, everAnchored } = counts();
+    const { since, logged, everAnchored, total } = counts();
     if (!logged || since < settings.every) return;
+
+    // A log was taken back off. Hold until the conversation actually moves on, so
+    // editing an earlier message is not interrupted by a file reappearing.
+    if (rec.removedAt != null) {
+      if (total <= rec.removedAt) return;
+      rec.removedAt = null;
+      TL.log.info('conversation moved on, putting the checkpoint back');
+    }
     lastAttemptAt = Date.now();
 
     // When a chat has never been anchored, `since` is its whole length — so a
@@ -322,9 +366,12 @@
       if (result.ok) {
         failedAttempts = 0;
         rec.anchoredAt = counts().logged;
-        // What the file actually covers, which is what the next anchor is
-        // measured against.
-        rec.anchoredTotal = built.count;
+        // Attaching is not sending. Until the file actually reaches the chat this
+        // is only pending: if you take it back off to go and edit an earlier
+        // message, the context never went out and the count must not pretend it
+        // did. Confirmed below, once the composer empties.
+        rec.placedAt = built.count;
+        rec.placedName = built.name;
         rec.anchoredOn = Date.now();
         statsStale = true;
         dirty = true;

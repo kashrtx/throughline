@@ -41,7 +41,14 @@
   }
 
   function emptyRecord() {
-    return { order: [], turns: {}, page: [], anchoredAt: 0, anchoredOn: 0, title: '', seen: Date.now() };
+    return {
+      order: [], turns: {}, page: [],
+      anchoredAt: 0, anchoredOn: 0,
+      placedAt: null,     // a file is in the composer but has not been sent yet
+      placedName: '',
+      removedAt: null,    // a file was taken off; wait for the chat to move on
+      title: '', seen: Date.now()
+    };
   }
 
   async function loadChat(cid) {

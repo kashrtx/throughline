@@ -1,7 +1,7 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline, memory keeper for Gemini
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
-/* Throughline — the on-page marker
+/* Throughline, the on-page marker
  *
  * A small pill so you can tell at a glance that the log is being kept, plus a
  * one-line notice when an anchor lands in the composer. Lives in a shadow root
