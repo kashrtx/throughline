@@ -166,7 +166,7 @@ function setStatus(text, tone = '') {
 
 let state = { logged: 0, since: 0, chars: 0, title: '', hasChat: false,
               willSend: 0, fromStart: false, origin: 'live', historyError: '', historyBusy: false,
-              everAnchored: false, basis: 'never', checkpoint: 1 };
+              everAnchored: false, basis: 'never', inherited: false, checkpoint: 1 };
 
 function render() {
   ui.power.setAttribute('aria-checked', String(settings.enabled));
@@ -184,7 +184,7 @@ function render() {
   ui.verdict.textContent = !live
     ? ''
     : !state.everAnchored && state.willSend
-      ? 'no log in this chat yet, adding one'
+      ? (state.inherited ? 'branched chat, sending a fresh log' : 'no log in this chat yet, adding one')
       : ready
         ? 'attaching on your next reply'
         : `${settings.every - state.since} to go`;
@@ -253,6 +253,7 @@ async function refresh() {
     historyBusy: !!status.historyBusy,
     everAnchored: !!status.everAnchored,
     basis: status.basis || 'never',
+    inherited: !!status.inherited,
     checkpoint: status.checkpoint || 1
   };
   ui.scope.textContent = state.logged

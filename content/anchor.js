@@ -214,11 +214,30 @@
       anchorsAt.push(i + 1);
     }
 
+    // A checkpoint we can see is not necessarily a checkpoint this chat received.
+    // Branching a conversation copies the earlier turns across, attachments and
+    // all, so a branch inherits the parent's file. We have no way to know whether
+    // its contents really came with it, and the two mistakes are not equally
+    // costly: one surplus file costs a single upload, while wrongly assuming the
+    // history is present costs the story. So a checkpoint is only trusted for
+    // spacing once we have actually sent one in this chat ourselves.
+    // Deliberately keyed on anchoredTotal, not anchoredOn. The latter is stamped
+    // when a file is put in the composer, so merely attaching one in a branched
+    // chat (and then taking it off again) would have been enough to start trusting
+    // the inherited file. anchoredTotal is only ever set once a send is confirmed.
+    const ours = typeof rec.anchoredTotal === 'number' && rec.anchoredTotal > 0;
+    const inherited = lastAnchorIndex >= 0 && !ours;
+
     let since;
     let basis;
-    if (lastAnchorIndex >= 0) {
+    if (lastAnchorIndex >= 0 && ours) {
       since = total - (lastAnchorIndex + 1);
       basis = 'conversation';
+    } else if (inherited) {
+      // Treat the whole branch as unlogged and send a fresh one. After that our
+      // own record exists and normal counting takes over.
+      since = total;
+      basis = 'inherited';
     } else if (typeof rec.anchoredTotal === 'number') {
       // Only ever set once a file has actually gone out. A file merely sitting in
       // the composer must not shorten the count, because it can still be removed.
@@ -241,7 +260,9 @@
       anchorsAt,
       checkpoint: anchors + 1,
       basis,
-      everAnchored: lastAnchorIndex >= 0 || typeof rec.anchoredTotal === 'number',
+      inherited,
+      // An inherited file does not count as this chat having been anchored.
+      everAnchored: (lastAnchorIndex >= 0 && ours) || typeof rec.anchoredTotal === 'number',
       fromStart: picked.fromStart,
       origin: picked.origin,
       pending: picked.pending || 0,

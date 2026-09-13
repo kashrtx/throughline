@@ -241,6 +241,12 @@ top, lined up on the last exchange the two share.
 
 - A chat that was long before you installed this. The full history is fetched on
   open and a log is attached at once.
+- A branched chat. Branching copies the earlier turns across, attachments and
+  all, so the branch inherits whatever checkpoint file the parent had. There is no
+  way to be sure its contents really came with it, so an inherited file is not
+  trusted for counting. The branch is treated as unlogged and gets a fresh
+  checkpoint, after which counting works normally. The numbering carries on from
+  the inherited file rather than restarting.
 - Storage cleared, or a new machine. The spacing is read back out of the chat, so
   it picks up where it left off.
 - You removed the file before sending. It knows, and it waits for you.
@@ -275,6 +281,10 @@ and reopening such a chat refetches it in a second or two.
 ---
 
 ## If something stops working
+
+**A branched chat says 2 of 14 when I never sent a checkpoint in it.** That was
+fixed in 2.2.0. Earlier versions counted the file the branch inherited from its
+parent. If you are on an older build, click the pill once to send a fresh one.
 
 **The count does not move when I send a message.** Reload the Gemini tab first,
 since an already-open tab runs the old code until you refresh it. If it persists,

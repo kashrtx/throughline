@@ -533,6 +533,7 @@
             historyBusy,
             everAnchored: cov.everAnchored,
             basis: cov.basis,
+            inherited: !!cov.inherited,
             checkpoint: cov.checkpoint || 1,
             version: buildVersion(),
             hasChat: !!(rec && rec.order.length) || !!TL.dom.conversationId(),
