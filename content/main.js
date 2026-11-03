@@ -418,6 +418,8 @@
       at: Date.now()
     };
     rec.carried = turns;
+    // The story's notes come with it, unless this chat already has its own.
+    if (src.notes && !(rec.notes || '').trim()) rec.notes = src.notes;
     await TL.store.saveCarry(cid, turns);
     statsStale = true;
     dirty = true;
@@ -565,6 +567,7 @@
             every: every(),
             carry: rec && rec.carry ? { ...rec.carry } : null,
             waiting: TL.attach.waiting(),
+            chatNotes: (rec && rec.notes) || '',
             canType: !!TL.dom.composer(),
             willSend: picked.turns.length,
             fromStart: picked.fromStart,
@@ -613,6 +616,14 @@
           const out = await TL.attach.insertText(String((msg && msg.text) || ''));
           TL.log.info(out.ok ? `prompt put in the message box (${out.how})` : `could not put the prompt in: ${out.reason}`);
           reply(out);
+          break;
+        }
+        case 'setChatNotes': {
+          if (!rec) { reply({ ok: false }); break; }
+          rec.notes = String((msg && msg.text) || '').slice(0, 20000);
+          dirty = true;
+          await persist();
+          reply({ ok: true });
           break;
         }
         case 'carryFrom': {

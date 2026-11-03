@@ -36,11 +36,6 @@ const ui = {
   logged: el('logged'),
   chars: el('chars'),
   site: el('site'),
-  everyDown: el('everyDown'),
-  everyUp: el('everyUp'),
-  everyInput: el('everyInput'),
-  everyScope: el('everyScope'),
-  everyOthers: el('everyOthers'),
   carryBox: el('carryBox'),
   carryLinked: el('carryLinked'),
   carryText: el('carryText'),
@@ -50,6 +45,10 @@ const ui = {
   carryFilter: el('carryFilter'),
   carryGo: el('carryGo'),
   nameIndex: el('nameIndex'),
+  chatNotes: el('chatNotes'),
+  allNotesBox: el('allNotesBox'),
+  siteSteps: el('siteSteps'),
+  everyReset: el('everyReset'),
   tabMemory: el('tabMemory'),
   tabPrompts: el('tabPrompts'),
   promptsPane: el('promptsPane'),
@@ -116,9 +115,13 @@ const SITES = [
 const LABEL = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' };
 
 /** Same rule as the page: a site's own number, else the shared default. */
+// Same as the page: where each site starts until you change it.
+const SITE_EVERY = { gemini: 13, chatgpt: 80, claude: 100 };
+
 function everyFor(site) {
   const own = settings.everyBy && Number(settings.everyBy[site]);
   if (Number.isFinite(own) && own >= 1) return Math.round(own);
+  if (SITE_EVERY[site]) return SITE_EVERY[site];
   return Math.round(Number(settings.every) || DEFAULTS.every);
 }
 
@@ -222,7 +225,7 @@ function renderFidelity() {
     note.className = 'fidelity';
     note.innerHTML =
       `<b>Complete from message one</b> — ${state.willSend} exchanges, every one in full. ` +
-      `Next file is checkpoint ${state.checkpoint || 1}, about ${kb} KB.`;
+      `Next file is checkpoint ${state.checkpoint || 1}, about ${kb} KB (roughly ${tokens(state.chars)} tokens).`;
     if (state.chars > 1200000) {
       note.className = 'fidelity loud';
       note.innerHTML =
@@ -236,6 +239,12 @@ function renderFidelity() {
       `<b>Shortening the middle</b> when the log passes ${Math.round(settings.charBudget / 1024)} KB. ` +
       `The opening and recent exchanges stay whole.`;
   }
+}
+
+/** Rough token count: about four characters each for English prose. */
+function tokens(chars) {
+  const t = Math.round((chars || 0) / 4);
+  return t < 1000 ? String(t) : t < 1000000 ? Math.round(t / 1000) + 'k' : (t / 1000000).toFixed(1) + 'M';
 }
 
 function setStatus(text, tone = '') {
@@ -280,12 +289,20 @@ function render() {
   ui.chars.textContent = compact(state.chars);
   renderFidelity();
 
-  renderEvery(every);
+  renderEvery();
   renderCarry();
   renderCarryPrompt();
   renderPrompts();
 
   if (document.activeElement !== ui.notes) ui.notes.value = settings.notes || '';
+  // Notes written before they could be per chat live in the shared box; show
+  // it open while it holds something, so nobody wonders where theirs went.
+  if (!allNotesTouched) ui.allNotesBox.open = !!(settings.notes || '').trim();
+  ui.chatNotes.disabled = !live;
+  ui.chatNotes.placeholder = live
+    ? 'Mira is left-handed and never says sorry. It is always raining in the port city. Keep the story in second person.'
+    : 'Open a chat to give it its own notes.';
+  if (document.activeElement !== ui.chatNotes && !chatNotesPending) ui.chatNotes.value = live ? state.chatNotes || '' : '';
   ui.trimOlder.checked = !!settings.trimOlder;
   ui.showPill.checked = !!settings.showPill;
   ui.nameIndex.checked = settings.nameIndex !== false;
@@ -338,6 +355,7 @@ async function refresh() {
     carry: status.carry || null,
     canType: status.canType !== false,
     waiting: !!status.waiting,
+    chatNotes: typeof status.chatNotes === 'string' ? status.chatNotes : '',
     key: status.key || ''
   };
   if (status.site && !tabSite) tabSite = status.site;
@@ -367,100 +385,148 @@ ui.power.addEventListener('click', async () => {
 
 const EVERY_MIN = 1;
 const EVERY_MAX = 500;
+const STEP_SITES = ['gemini', 'chatgpt', 'claude'];
 
 /**
- * Any number from 1 to 500, set per site.
- *
- * Each site keeps its own, because they behave differently with a big file:
- * Claude keeps every attachment in view for the rest of the chat, so it suits a
- * longer gap than Gemini or ChatGPT. Away from a supported tab this edits the
- * default that every site without its own number uses.
+ * Any number from 1 to 500, kept separately for each site, and all three can
+ * be changed from any tab. Sites behave differently with a long chat, so one
+ * number for everything never suits all of them.
  */
-function setEvery(n, announce = true) {
+function setEvery(site, n, announce = true) {
   n = Math.max(EVERY_MIN, Math.min(EVERY_MAX, Math.round(n)));
   if (!Number.isFinite(n)) return;
-  if (tabSite) {
-    saveSettings({ everyBy: { ...(settings.everyBy || {}), [tabSite]: n } });
-  } else {
-    saveSettings({ every: n });
-  }
-  if (announce) setStatus(`A checkpoint every ${n} exchange${n === 1 ? '' : 's'}${tabSite ? ' on ' + LABEL[tabSite] : ''}.`);
+  if (n === everyFor(site)) return;
+  saveSettings({ everyBy: { ...(settings.everyBy || {}), [site]: n } });
+  if (announce) setStatus(`${LABEL[site]}: a checkpoint every ${n} exchange${n === 1 ? '' : 's'}.`);
 }
 
-function renderEvery(every) {
-  if (document.activeElement !== ui.everyInput) ui.everyInput.value = String(every);
-  ui.everyDown.disabled = every <= EVERY_MIN;
-  ui.everyUp.disabled = every >= EVERY_MAX;
-  ui.everyScope.textContent = tabSite ? 'on ' + LABEL[tabSite] : 'by default';
-  const others = ['gemini', 'chatgpt', 'claude']
-    .filter((id) => id !== tabSite)
-    .map((id) => `${LABEL[id]} ${everyFor(id)}`);
-  ui.everyOthers.textContent = (tabSite ? 'Elsewhere: ' : 'Per site: ') + others.join(' · ');
+const steps = {};
+
+function buildSteps() {
+  if (ui.siteSteps.childElementCount) return;
+  for (const site of STEP_SITES) {
+    const row = document.createElement('div');
+    row.className = 'site-step';
+    row.dataset.site = site;
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = LABEL[site];
+    const here = document.createElement('em');
+    here.textContent = 'this tab';
+    name.append(here);
+    const box = document.createElement('div');
+    box.className = 'stepper';
+    const down = document.createElement('button');
+    down.type = 'button';
+    down.textContent = '\u2212';
+    down.setAttribute('aria-label', `Fewer exchanges between checkpoints on ${LABEL[site]}`);
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.inputMode = 'numeric';
+    input.maxLength = 3;
+    input.autocomplete = 'off';
+    input.setAttribute('aria-label', `Exchanges between checkpoints on ${LABEL[site]}`);
+    const up = document.createElement('button');
+    up.type = 'button';
+    up.textContent = '+';
+    up.setAttribute('aria-label', `More exchanges between checkpoints on ${LABEL[site]}`);
+    box.append(down, input, up);
+    row.append(name, box);
+    ui.siteSteps.append(row);
+    steps[site] = { row, down, input, up };
+    wireStepper(site);
+  }
+}
+
+function renderEvery() {
+  buildSteps();
+  for (const site of STEP_SITES) {
+    const s = steps[site];
+    const n = everyFor(site);
+    if (document.activeElement !== s.input && !s.holding) s.input.value = String(n);
+    s.down.disabled = n <= EVERY_MIN;
+    s.up.disabled = n >= EVERY_MAX;
+    s.row.classList.toggle('here', site === tabSite);
+  }
+  const suggested = STEP_SITES.every((site) => everyFor(site) === SITE_EVERY[site]);
+  ui.everyReset.hidden = suggested;
+  ui.everyReset.textContent = `Use suggested (${STEP_SITES.map((x) => `${LABEL[x]} ${SITE_EVERY[x]}`).join(', ')})`;
 }
 
 /** Press to step by one; hold to keep going, faster the longer you hold. */
-function holdToStep(button, delta) {
-  let timer = null;
-  let ticks = 0;
-  const step = () => {
-    const cur = Number(ui.everyInput.value) || everyFor(tabSite || 'gemini');
-    const size = ticks > 20 ? 10 : ticks > 8 ? 5 : 1;
-    ui.everyInput.value = String(Math.max(EVERY_MIN, Math.min(EVERY_MAX, cur + delta * size)));
-    ticks++;
+function wireStepper(site) {
+  const s = steps[site];
+  const hold = (button, delta) => {
+    let timer = null;
+    let ticks = 0;
+    const step = () => {
+      const cur = Number(s.input.value) || everyFor(site);
+      const size = ticks > 20 ? 10 : ticks > 8 ? 5 : 1;
+      s.input.value = String(Math.max(EVERY_MIN, Math.min(EVERY_MAX, cur + delta * size)));
+      ticks++;
+    };
+    const stop = () => {
+      if (timer === null) return;
+      clearTimeout(timer);
+      timer = null;
+      s.holding = false;
+      setEvery(site, Number(s.input.value));
+    };
+    button.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      ticks = 0;
+      s.holding = true;
+      step();
+      const loop = () => {
+        step();
+        timer = setTimeout(loop, ticks > 8 ? 60 : 120);
+      };
+      timer = setTimeout(loop, 420);
+    });
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) button.addEventListener(ev, stop);
+    button.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      ticks = 0;
+      step();
+      setEvery(site, Number(s.input.value));
+    });
   };
-  const stop = () => {
-    if (timer === null) return;
-    clearTimeout(timer);
-    timer = null;
-    setEvery(Number(ui.everyInput.value));
-  };
-  const go = (e) => {
-    e.preventDefault();
-    ticks = 0;
-    step();
-    const loop = () => { step(); timer = setTimeout(loop, ticks > 8 ? 60 : 120); };
-    timer = setTimeout(loop, 420);
-  };
-  button.addEventListener('pointerdown', go);
-  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) button.addEventListener(ev, stop);
-  // Keyboard users get one step per press.
-  button.addEventListener('keydown', (e) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return;
-    e.preventDefault();
-    ticks = 0;
-    step();
-    setEvery(Number(ui.everyInput.value));
+  hold(s.down, -1);
+  hold(s.up, +1);
+
+  let typing = null;
+  s.input.addEventListener('input', () => {
+    // Digits only; a text field gives phones a number pad without the quirks
+    // number inputs have in some mobile browsers.
+    const digits = s.input.value.replace(/\D+/g, '').slice(0, 3);
+    if (digits !== s.input.value) s.input.value = digits;
+    clearTimeout(typing);
+    typing = setTimeout(() => digits && setEvery(site, Number(digits)), 700);
+  });
+  s.input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      setEvery(site, (Number(s.input.value) || 1) + (e.key === 'ArrowUp' ? 1 : -1));
+      s.input.value = String(everyFor(site));
+    } else if (e.key === 'Enter') {
+      clearTimeout(typing);
+      if (s.input.value) setEvery(site, Number(s.input.value));
+      s.input.blur();
+    }
+  });
+  s.input.addEventListener('blur', () => {
+    clearTimeout(typing);
+    const n = Number(s.input.value);
+    // An empty or silly value snaps back rather than being saved.
+    if (!n || n < EVERY_MIN) s.input.value = String(everyFor(site));
+    else setEvery(site, n);
   });
 }
-holdToStep(ui.everyDown, -1);
-holdToStep(ui.everyUp, +1);
 
-let everyTimer = null;
-ui.everyInput.addEventListener('input', () => {
-  // Digits only; the field is text so phones show a number pad without the
-  // quirks number inputs have in some mobile browsers.
-  const digits = ui.everyInput.value.replace(/\D+/g, '').slice(0, 3);
-  if (digits !== ui.everyInput.value) ui.everyInput.value = digits;
-  clearTimeout(everyTimer);
-  everyTimer = setTimeout(() => { if (digits) setEvery(Number(digits)); }, 700);
-});
-ui.everyInput.addEventListener('keydown', (e) => {
-  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-    e.preventDefault();
-    setEvery((Number(ui.everyInput.value) || 1) + (e.key === 'ArrowUp' ? 1 : -1));
-    ui.everyInput.value = String(everyFor(tabSite || 'gemini'));
-  } else if (e.key === 'Enter') {
-    clearTimeout(everyTimer);
-    if (ui.everyInput.value) setEvery(Number(ui.everyInput.value));
-    ui.everyInput.blur();
-  }
-});
-ui.everyInput.addEventListener('blur', () => {
-  clearTimeout(everyTimer);
-  const n = Number(ui.everyInput.value);
-  // An empty or silly value snaps back rather than being saved.
-  if (!n || n < EVERY_MIN) ui.everyInput.value = String(everyFor(tabSite || 'gemini'));
-  else if (n !== everyFor(tabSite || 'gemini')) setEvery(n);
+ui.everyReset.addEventListener('click', () => {
+  saveSettings({ everyBy: { ...SITE_EVERY } });
+  setStatus(`Back to the suggested numbers: ${STEP_SITES.map((x) => `${LABEL[x]} ${SITE_EVERY[x]}`).join(', ')}.`, 'good');
 });
 
 /* ------------------------------------------------------------- carry over */
@@ -592,12 +658,26 @@ ui.carryDrop.addEventListener('click', async () => {
   await refresh();
 });
 
+let allNotesTouched = false;
+let chatNotesPending = false;
+let chatNotesTimer = null;
+ui.allNotesBox.addEventListener('toggle', () => { allNotesTouched = true; });
+ui.chatNotes.addEventListener('input', () => {
+  chatNotesPending = true;
+  clearTimeout(chatNotesTimer);
+  chatNotesTimer = setTimeout(async () => {
+    const out = await ask('setChatNotes', { text: ui.chatNotes.value });
+    chatNotesPending = false;
+    setStatus(out && out.ok ? 'Notes saved for this chat.' : 'Could not save the notes. Reload the chat tab and try again.', out && out.ok ? 'good' : 'bad');
+  }, 600);
+});
+
 let notesTimer = null;
 ui.notes.addEventListener('input', () => {
   clearTimeout(notesTimer);
   notesTimer = setTimeout(() => {
     saveSettings({ notes: ui.notes.value });
-    setStatus('Notes saved.', 'good');
+    setStatus('Notes saved for every chat.', 'good');
   }, 500);
 });
 
