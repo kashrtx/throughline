@@ -8,6 +8,8 @@
  */
 (() => {
   const TL = (window.__throughline ||= {});
+  // Firefox's own promise-based API when it's there, Chrome's otherwise.
+  const EXT = globalThis.browser || globalThis.chrome;
   if (TL.started || !TL.site) return;
   TL.started = true;
   const SITE = TL.site;
@@ -131,7 +133,7 @@
   /** The version actually loaded, guarded so status can never fail on it. */
   function buildVersion() {
     try {
-      return chrome.runtime.getManifest().version;
+      return EXT.runtime.getManifest().version;
     } catch (_) {
       return '';
     }
@@ -545,7 +547,7 @@
     // on every pass, so a heartbeat purely for the URL was a wasted wakeup.
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+  EXT.runtime.onMessage.addListener((msg, _sender, reply) => {
     (async () => {
       switch (msg && msg.type) {
         case 'status': {
@@ -636,7 +638,7 @@
     return true; // keep the channel open for the async reply
   });
 
-  chrome.storage.onChanged.addListener((changes, area) => {
+  EXT.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes.settings) return;
     settings = { ...TL.store.DEFAULTS, ...changes.settings.newValue };
     TL.log.setEnabled(settings.debug !== false);
@@ -651,10 +653,10 @@
   /** Pruning reads every stored chat, so it runs at most once a day. */
   async function tidyStorageOccasionally() {
     const DAY = 86400000;
-    const got = await chrome.storage.local.get('prunedOn');
+    const got = await EXT.storage.local.get('prunedOn');
     if (got.prunedOn && Date.now() - got.prunedOn < DAY) return;
     await TL.store.prune(settings.maxConversations);
-    await chrome.storage.local.set({ prunedOn: Date.now() });
+    await EXT.storage.local.set({ prunedOn: Date.now() });
   }
 
   (async function start() {

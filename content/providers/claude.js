@@ -191,7 +191,7 @@
     if (org) return org;
     const res = await C.fetchWithTimeout('/api/organizations', { credentials: 'include', headers: { Accept: 'application/json' } }, 15000);
     if (!res.ok) throw new Error('organisation lookup failed: HTTP ' + res.status);
-    const list = await res.json().catch(() => []);
+    const list = await C.readJson(res, []);
     const pick =
       (Array.isArray(list) && (list.find((o) => Array.isArray(o.capabilities) && o.capabilities.includes('chat')) || list[0])) || null;
     if (!pick || !pick.uuid) throw new Error('not signed in');
@@ -205,7 +205,7 @@
       '?tree=True&rendering_mode=messages&render_all_tools=true';
     const res = await C.fetchWithTimeout(url, { method: 'GET', credentials: 'include', headers: { Accept: 'application/json' } });
     if (!res.ok) throw new Error('conversation request failed: HTTP ' + res.status);
-    return res.json();
+    return C.readJson(res, null);
   }
 
   /**

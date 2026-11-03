@@ -230,8 +230,34 @@
     }
   }
 
+  /**
+   * Firefox runs extension scripts in a sandbox, and a plain fetch from there
+   * does not always go out as the page would (cookies, origin). Firefox offers
+   * the page's own fetch as `content.fetch` for exactly this; options have to
+   * be cloned into the page with `cloneInto`. Chrome has neither, so it uses
+   * the normal fetch, which already behaves as the page.
+   */
+  const pageFetch =
+    typeof cloneInto === 'function' && typeof content !== 'undefined' && content && typeof content.fetch === 'function'
+      ? (url, init) => content.fetch(url, cloneInto(init, window))
+      : null;
+
   /** fetch with a hard ceiling, so a request that never settles can't wedge us. */
   async function fetchWithTimeout(url, options = {}, ms = 20000) {
+    if (pageFetch) {
+      // An abort signal can't cross into the page, so the ceiling is a race.
+      let bell;
+      const timeout = new Promise((_, reject) => {
+        bell = setTimeout(() => reject(new Error('request timed out')), ms);
+      });
+      try {
+        return await Promise.race([pageFetch(String(url), { ...options }), timeout]);
+      } catch (err) {
+        throw new Error((err && err.message) || 'network error');
+      } finally {
+        clearTimeout(bell);
+      }
+    }
     const abort = new AbortController();
     const bell = setTimeout(() => abort.abort(), ms);
     try {
@@ -240,6 +266,19 @@
       throw new Error(abort.signal.aborted ? 'request timed out' : (err && err.message) || 'network error');
     } finally {
       clearTimeout(bell);
+    }
+  }
+
+  /**
+   * A response body as JSON, read as text and parsed here. In Firefox the
+   * response can belong to the page, and objects the page creates are awkward
+   * to read from the sandbox; a string crosses cleanly.
+   */
+  async function readJson(res, fallback = null) {
+    try {
+      return JSON.parse(await res.text());
+    } catch (_) {
+      return fallback;
     }
   }
 
@@ -326,6 +365,7 @@
     chipsIn,
     chipNames,
     readCookie,
-    fetchWithTimeout
+    fetchWithTimeout,
+    readJson
   };
 })();

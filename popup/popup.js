@@ -3,6 +3,9 @@
  */
 /* Throughline — popup */
 
+// Firefox's own promise-based API when it's there, Chrome's otherwise.
+const EXT = globalThis.browser || globalThis.chrome;
+
 const DEFAULTS = {
   enabled: true,
   every: 8,
@@ -77,6 +80,33 @@ const ui = {
   status: el('status')
 };
 
+/* ----------------------------------------------------------- site access */
+
+// Firefox can leave site access off after an install; without it nothing runs.
+const ORIGINS = ['https://gemini.google.com/*', 'https://chatgpt.com/*', 'https://chat.openai.com/*', 'https://claude.ai/*'];
+
+async function checkAccess() {
+  const box = document.getElementById('access');
+  try {
+    const ok = await EXT.permissions.contains({ origins: ORIGINS });
+    box.hidden = !!ok;
+  } catch (_) {
+    box.hidden = true; // a browser without the API grants access at install
+  }
+}
+
+document.getElementById('accessGrant').addEventListener('click', () => {
+  // Called straight from the click: Firefox only shows the prompt for a direct
+  // user action, so nothing may be awaited before it.
+  EXT.permissions.request({ origins: ORIGINS }).then(
+    (granted) => {
+      setStatus(granted ? 'Access allowed. Reload your chat tabs and Throughline starts.' : 'Access not allowed, so Throughline cannot run on those sites.', granted ? 'good' : 'bad');
+      checkAccess();
+    },
+    () => setStatus('Firefox did not show the request. Allow it in about:addons, Throughline, Permissions.', 'bad')
+  );
+});
+
 const SITES = [
   { id: 'gemini', label: 'Gemini', prefix: 'https://gemini.google.com/' },
   { id: 'chatgpt', label: 'ChatGPT', prefix: 'https://chatgpt.com/' },
@@ -100,23 +130,26 @@ let live = false;
 /* ------------------------------------------------------------------ talking */
 
 async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await EXT.tabs.query({ active: true, currentWindow: true });
   return tab || null;
 }
 
 function ask(type, extra = {}) {
-  return new Promise((resolve) => {
-    if (tabId == null) return resolve(null);
-    chrome.tabs.sendMessage(tabId, { type, ...extra }, (response) => {
-      void chrome.runtime.lastError;
-      resolve(response || null);
-    });
-  });
+  if (tabId == null) return Promise.resolve(null);
+  // The promise form works in both browsers; Firefox ignores callbacks here.
+  try {
+    return Promise.resolve(EXT.tabs.sendMessage(tabId, { type, ...extra })).then(
+      (response) => response || null,
+      () => null // no listener in the tab: it predates the install, or access isn't granted
+    );
+  } catch (_) {
+    return Promise.resolve(null);
+  }
 }
 
 async function saveSettings(patch) {
   settings = { ...settings, ...patch };
-  await chrome.storage.local.set({ settings });
+  await EXT.storage.local.set({ settings });
   render();
 }
 
@@ -270,7 +303,7 @@ function render() {
 async function refresh() {
   // Storage is the authority on settings, so a change made here isn't briefly
   // overwritten by an in-flight status reply from the page.
-  const stored = await chrome.storage.local.get('settings');
+  const stored = await EXT.storage.local.get('settings');
   settings = { ...DEFAULTS, ...(stored.settings || {}) };
 
   const status = await ask('status');
@@ -435,7 +468,7 @@ ui.everyInput.addEventListener('blur', () => {
 let chats = [];
 
 async function loadChats() {
-  const got = await chrome.storage.local.get('index');
+  const got = await EXT.storage.local.get('index');
   chats = Object.entries(got.index || {})
     .map(([cid, e]) => ({ cid, provider: e.p, title: e.t, count: e.n, seen: e.s }))
     .sort((a, b) => b.seen - a.seen);
@@ -646,7 +679,7 @@ function showVersion() {
   // Reading it from the loaded manifest is the only way to be sure which build
   // the browser is actually running after a reload.
   try {
-    const v = chrome.runtime.getManifest().version;
+    const v = EXT.runtime.getManifest().version;
     ui.version.textContent = 'v' + v;
     ui.version.title = 'Loaded build: v' + v;
   } catch (_) {
@@ -663,14 +696,14 @@ let uiState = { ...UI_DEFAULTS };
 let fields = {};
 
 async function loadUiState() {
-  const got = await chrome.storage.local.get(['ui', 'promptFields']);
+  const got = await EXT.storage.local.get(['ui', 'promptFields']);
   uiState = { ...UI_DEFAULTS, ...(got.ui || {}) };
   fields = { ...(got.promptFields || {}) };
 }
 
 function saveUi(patch) {
   uiState = { ...uiState, ...patch };
-  chrome.storage.local.set({ ui: uiState });
+  EXT.storage.local.set({ ui: uiState });
 }
 
 function showTab(name, focus) {
@@ -773,12 +806,12 @@ ui.rpFieldList.addEventListener('input', (e) => {
   renderPrompts(true);
   clearTimeout(fieldsTimer);
   // Saved as you type, so closing the panel halfway through loses nothing.
-  fieldsTimer = setTimeout(() => chrome.storage.local.set({ promptFields: fields }), 400);
+  fieldsTimer = setTimeout(() => EXT.storage.local.set({ promptFields: fields }), 400);
 });
 
 ui.rpClear.addEventListener('click', () => {
   fields = {};
-  chrome.storage.local.set({ promptFields: {} });
+  EXT.storage.local.set({ promptFields: {} });
   ui.rpFieldList.querySelectorAll('[data-key]').forEach((n) => (n.value = ''));
   renderPrompts(true);
   setStatus('Boxes cleared.');
@@ -903,6 +936,7 @@ function renderCarryPrompt() {
 
 (async () => {
   showVersion();
+  checkAccess();
   await loadUiState();
   const tab = await activeTab();
   const match = tab && tab.url && SITES.find((s) => tab.url.startsWith(s.prefix));
