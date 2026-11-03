@@ -400,6 +400,17 @@ automatically.
 
 ## If something stops working
 
+**"Gemini declined the history request" or "history response was not in the
+expected shape" in the console.** Fixed in 3.0.2. Gemini now expects the same
+`x-goog-ext-*` headers its own page sends, and refuses a history request without
+them. A small script now runs in the Gemini page itself
+(`content/page/gemini-bridge.js`), copies those headers, the page's request
+number and its sign-in values as Gemini's own requests go out, and Throughline
+sends them with its history request. It only reads; it changes nothing the page
+sends. If you still see it, reload the Gemini tab once so the script is there
+from the start. The message now includes Gemini's own refusal code, which is the
+detail to report.
+
 **Nothing is being recorded.** Reload the Gemini tab. If a tab was open when
 you installed or updated the extension, the content script isn't in it yet.
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Throughline — memory keeper for Gemini, ChatGPT & Claude",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Logs your chat turn by turn on Gemini, ChatGPT and Claude and quietly re-attaches it as a file, so long conversations stop losing the thread.",
   "author": "Kaushal Bhingaradia",
   "permissions": [
@@ -25,6 +25,17 @@
     "default_title": "Throughline"
   },
   "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "run_at": "document_start",
+      "all_frames": false,
+      "world": "MAIN",
+      "js": [
+        "content/page/gemini-bridge.js"
+      ]
+    },
     {
       "matches": [
         "https://gemini.google.com/*",

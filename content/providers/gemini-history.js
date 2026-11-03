@@ -40,7 +40,21 @@
    * These live on `window.WIZ_global_data`, which a content script can't reach —
    * so read them out of the inline script markup instead, which it can.
    */
+  /** What the page bridge copied from Gemini's own requests, if it has run. */
+  function bridge() {
+    try {
+      const raw = document.documentElement.getAttribute('data-throughline-gemini');
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   function tokens() {
+    // The bridge reads WIZ_global_data directly, which is the most reliable source.
+    const fromPage = bridge();
+    const t = fromPage && fromPage.tokens;
+    if (t && t.sid && t.bl && t.at) return { sid: t.sid, bl: t.bl, at: t.at, base: t.base || '/_/BardChatUi' };
     const html = document.documentElement.innerHTML;
     const pick = (key) => {
       const m = new RegExp('"' + key + '":"((?:[^"\\\\]|\\\\.)*)"').exec(html);
@@ -126,6 +140,30 @@
     return null;
   }
 
+  /**
+   * Gemini's way of saying no: our RPC's frame with no payload and a status code
+   * where the payload would be, e.g. ["wrb.fr","hNvQHb",null,null,null,[3],"generic"].
+   */
+  function refusal(text) {
+    const find = (node, depth = 0) => {
+      if (!Array.isArray(node) || depth > 6) return null;
+      if (node[0] === FRAME && node[1] === RPC && node[2] == null) {
+        const code = node.find((x, i) => i > 2 && Array.isArray(x) && typeof x[0] === 'number');
+        return { code: code ? code[0] : null };
+      }
+      for (const child of node) {
+        const hit = find(child, depth + 1);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    for (const frame of frames(text)) {
+      const hit = find(frame);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
   function readPayload(text) {
     for (const frame of frames(text)) {
       const head = findFrame(frame);
@@ -157,7 +195,10 @@
     url.searchParams.set('bl', tok.bl);
     url.searchParams.set('f.sid', tok.sid);
     url.searchParams.set('hl', 'en');
-    url.searchParams.set('_reqid', String(Math.floor(Math.random() * 900000) + 100000));
+    // Follow on from the page's own request numbers, as its own requests do.
+    const seen = bridge();
+    const last = seen && parseInt(seen.reqId, 10);
+    url.searchParams.set('_reqid', String(Number.isFinite(last) ? last + 100000 : Math.floor(Math.random() * 900000) + 100000));
     url.searchParams.set('rt', 'c');
 
     const inner = JSON.stringify([chatKey(conversationId), PAGE_SIZE, cursor || null, 1, [0], [4], null, 1]);
@@ -175,6 +216,7 @@
         method: 'POST',
         credentials: 'include',
         headers: {
+          ...((seen && seen.headers) || {}),
           'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
           'x-same-domain': '1'
         },
@@ -187,9 +229,18 @@
       clearTimeout(bell);
     }
     if (!res.ok) throw new Error('history request failed: HTTP ' + res.status);
-    const parsed = readPayload(await res.text());
-    if (!parsed) throw new Error('history response was not in the expected shape');
-    return parsed;
+    const text = await res.text();
+    const parsed = readPayload(text);
+    if (parsed) return parsed;
+    const no = refusal(text);
+    const err = new Error(
+      no
+        ? `Gemini declined the history request (code ${no.code == null ? 'unknown' : no.code})` +
+          (seen && Object.keys(seen.headers || {}).length ? '' : ', page headers not captured yet')
+        : 'history response was not in the expected shape'
+    );
+    err.refused = !!no;
+    throw err;
   }
 
   /**
@@ -206,9 +257,26 @@
     let collected = [];
     let pages = 0;
 
+    // Gemini loads the chat itself just after the page opens, and that request
+    // is where the headers come from. If we were refused before seeing it, give
+    // the page a moment and ask once more.
+    const pageWithRetry = async () => {
+      try {
+        return await fetchPage(conversationId, cursor, tok);
+      } catch (err) {
+        if (!err.refused) throw err;
+        const before = JSON.stringify((bridge() || {}).headers || {});
+        for (let i = 0; i < 12; i++) {
+          await new Promise((r) => setTimeout(r, 500));
+          if (JSON.stringify((bridge() || {}).headers || {}) !== before) break;
+        }
+        return fetchPage(conversationId, cursor, tok);
+      }
+    };
+
     try {
       while (pages < MAX_PAGES) {
-        const page = await fetchPage(conversationId, cursor, tok);
+        const page = await pageWithRetry();
         pages++;
         // Each request returns an older slice, so it goes in front.
         collected = page.turns.concat(collected);
@@ -229,6 +297,6 @@
     }
   }
 
-  const api = { fetchAll, readPayload, tokens, usable, at, toTurn, frames, chatKey, findFrame };
+  const api = { fetchAll, readPayload, refusal, bridge, tokens, usable, at, toTurn, frames, chatKey, findFrame };
   if (TL.providers && TL.providers.gemini) TL.providers.gemini.history = api;
 })();

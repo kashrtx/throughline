@@ -275,7 +275,9 @@
       // Remember that it didn't work so the UI can be honest about coverage.
       rec.historyAt = Date.now();
       rec.historyError = got.reason || 'unavailable';
-      TL.log.warn('server history unavailable, using the page instead', rec.historyError);
+      // A fallback, not a fault, so it is reported as information rather than as a
+      // warning the browser lists on the extension's Errors page.
+      TL.log.info(`server history unavailable (${rec.historyError}), using the page instead`);
       paint();
       // An existing chat is exactly the case that needs this to succeed, so
       // keep trying for a while — the page may still have been booting.
