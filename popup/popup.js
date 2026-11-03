@@ -43,7 +43,8 @@ const ui = {
   carryText: el('carryText'),
   carryDrop: el('carryDrop'),
   carryPick: el('carryPick'),
-  carryFrom: el('carryFrom'),
+  carryList: el('carryList'),
+  carryFilter: el('carryFilter'),
   carryGo: el('carryGo'),
   nameIndex: el('nameIndex'),
   notes: el('notes'),
@@ -216,8 +217,16 @@ function render() {
       : ready
         ? '— attaching on your next reply'
         : `— ${every - state.since} to go`;
-  ui.verdict.classList.toggle('ready', ready);
-  ui.meterCard.classList.toggle('full', ready && live);
+  if (live && state.waiting) {
+    // The count resets once the message goes out; until then say what is
+    // happening instead of showing a number that looks like a failure.
+    drawMeter(every, every);
+    ui.tally.textContent = `Checkpoint ${state.checkpoint || 1}`;
+    ui.tally.title = 'The log is in your composer';
+    ui.verdict.textContent = '— in your composer, goes with your next message';
+  }
+  ui.verdict.classList.toggle('ready', ready || (live && state.waiting));
+  ui.meterCard.classList.toggle('full', (ready || state.waiting) && live);
 
   ui.logged.textContent = compact(Math.max(state.logged, state.willSend));
   ui.chars.textContent = compact(state.chars);
@@ -277,6 +286,7 @@ async function refresh() {
     basis: status.basis || 'never',
     checkpoint: status.checkpoint || 1,
     carry: status.carry || null,
+    waiting: !!status.waiting,
     key: status.key || ''
   };
   if (status.site && !tabSite) tabSite = status.site;
@@ -413,6 +423,19 @@ async function loadChats() {
     .sort((a, b) => b.seen - a.seen);
 }
 
+function ago(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return m + ' min ago';
+  const h = Math.round(m / 60);
+  if (h < 24) return h + ' h ago';
+  const d = Math.round(h / 24);
+  return d < 30 ? d + (d === 1 ? ' day ago' : ' days ago') : new Date(ms).toLocaleDateString();
+}
+
+let picked = '';
+let listSig = '';
+
 function renderCarry() {
   const linked = live && state.carry;
   ui.carryBox.hidden = !live;
@@ -420,39 +443,82 @@ function renderCarry() {
   ui.carryPick.hidden = !!linked;
   if (linked) {
     ui.carryText.textContent =
-      `Continuing “${state.carry.title}” from ${LABEL[state.carry.provider] || 'another chat'}, ` +
-      `${state.carry.count} earlier exchanges ride along in every checkpoint.`;
+      `Continuing “${state.carry.title}” from ${LABEL[state.carry.provider] || 'another chat'}. ` +
+      `Its ${state.carry.count} exchanges ride along in every checkpoint.`;
     return;
   }
-  const choices = chats.filter((c) => c.cid !== state.key);
-  const current = ui.carryFrom.value;
-  if (ui.carryFrom.dataset.built !== String(choices.length) + state.key) {
-    ui.carryFrom.textContent = '';
-    if (!choices.length) {
-      const o = document.createElement('option');
-      o.textContent = 'No other chats logged yet';
-      o.value = '';
-      ui.carryFrom.append(o);
+
+  const all = chats.filter((c) => c.cid !== state.key);
+  ui.carryFilter.hidden = all.length <= 6;
+  const q = ui.carryFilter.hidden ? '' : ui.carryFilter.value.trim().toLowerCase();
+  const shown = q
+    ? all.filter((c) => (c.title + ' ' + (LABEL[c.provider] || '')).toLowerCase().includes(q))
+    : all;
+
+  // Rebuild only when something changed, so the list doesn't flicker or lose
+  // its scroll position on the two-second refresh.
+  const sig = shown.map((c) => c.cid + ':' + c.count + ':' + c.title).join('|') + '#' + picked;
+  if (sig !== listSig) {
+    listSig = sig;
+    const scroll = ui.carryList.scrollTop;
+    ui.carryList.textContent = '';
+    if (!shown.length) {
+      const empty = document.createElement('p');
+      empty.className = 'empty';
+      empty.textContent = all.length ? 'No chat matches that.' : 'No other chats logged yet. Open one and it will show up here.';
+      ui.carryList.append(empty);
     }
-    for (const c of choices.slice(0, 40)) {
-      const o = document.createElement('option');
-      o.value = c.cid;
-      o.textContent = `${LABEL[c.provider] || c.provider} · ${c.title} · ${c.count}`;
-      ui.carryFrom.append(o);
+    for (const c of shown.slice(0, 60)) {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'chat';
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(c.cid === picked));
+      row.dataset.cid = c.cid;
+      const badge = document.createElement('span');
+      badge.className = 'badge ' + (c.provider || 'gemini');
+      badge.textContent = LABEL[c.provider] || c.provider;
+      const title = document.createElement('span');
+      title.className = 'title';
+      title.textContent = c.title;
+      title.title = c.title;
+      const meta = document.createElement('span');
+      meta.className = 'meta';
+      meta.textContent = `${c.count} exchange${c.count === 1 ? '' : 's'} · ${ago(c.seen)}`;
+      row.append(badge, title, meta);
+      ui.carryList.append(row);
     }
-    ui.carryFrom.dataset.built = String(choices.length) + state.key;
-    if (current && choices.some((c) => c.cid === current)) ui.carryFrom.value = current;
+    ui.carryList.scrollTop = scroll;
   }
-  ui.carryGo.disabled = !choices.length;
+  if (picked && !all.some((c) => c.cid === picked)) picked = '';
+  const choice = all.find((c) => c.cid === picked);
+  ui.carryGo.disabled = !choice;
+  ui.carryGo.textContent = choice ? `Bring it here (${choice.count} exchanges)` : 'Pick a chat to bring here';
 }
 
+ui.carryList.addEventListener('click', (e) => {
+  const row = e.target.closest('button.chat');
+  if (!row) return;
+  picked = picked === row.dataset.cid ? '' : row.dataset.cid;
+  renderCarry();
+});
+ui.carryList.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+  const rows = [...ui.carryList.querySelectorAll('button.chat')];
+  const at = rows.indexOf(document.activeElement);
+  const next = rows[Math.max(0, Math.min(rows.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))];
+  if (next) { e.preventDefault(); next.focus(); }
+});
+ui.carryFilter.addEventListener('input', () => renderCarry());
+
 ui.carryGo.addEventListener('click', async () => {
-  const from = ui.carryFrom.value;
+  const from = picked;
   if (!from) return;
   ui.carryGo.disabled = true;
   setStatus('Bringing it over…');
   const out = await ask('carryFrom', { from });
   if (out && out.ok) {
+    picked = '';
     setStatus(`Attached ${out.count} exchanges. Write your next message and send.`, 'good');
   } else {
     setStatus((out && out.reason) || 'Could not bring that chat over.', 'bad');

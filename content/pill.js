@@ -52,7 +52,8 @@
       100% { box-shadow: 0 0 0 9px rgba(242, 176, 50, 0); }
     }
     .count { font-variant-numeric: tabular-nums; }
-    .sep { opacity: 0.4; }
+    .ready { color: #F2B032; }
+    .sep { opacity: 0.55; }
     .toast {
       max-width: 300px; border-radius: 12px;
       padding: 10px 13px; font-size: 12.5px; line-height: 1.45;
@@ -119,7 +120,7 @@
     wrap.style.bottom = bottom + 'px';
   }
 
-  function update({ logged, since, every, enabled, visible }) {
+  function update({ logged, since, every, enabled, visible, waiting }) {
     if (hiddenForSession || !visible) {
       if (host) host.style.display = 'none';
       return;
@@ -131,6 +132,14 @@
     if (!enabled) {
       label.textContent = 'Throughline paused';
       pill.title = 'Logging is off. Open Throughline to switch it back on.';
+      return;
+    }
+    if (waiting) {
+      // The count only resets once the message actually goes out, so while the
+      // file waits, say that rather than show a number that looks like a failure.
+      label.innerHTML =
+        `<span>${logged} logged</span> <span class="sep">·</span> <span class="ready">checkpoint on your next message</span>`;
+      pill.title = 'The log is in your composer. Type as normal and send.';
       return;
     }
     label.innerHTML =

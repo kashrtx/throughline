@@ -238,6 +238,14 @@
 
   loadPreferred();
 
+  /**
+   * Is our file the one waiting in the composer right now? Only for display:
+   * the counting never relies on it, since a file can still be taken off.
+   */
+  function waiting() {
+    return !!placed.name && Date.now() - placed.at < 20 * 60 * 1000 && TL.dom.attachmentCount() > 0;
+  }
+
   /** Forget what we placed — used once the message has been sent. */
   function forgetPlaced() {
     placed = { name: '', at: 0 };
@@ -254,5 +262,5 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
-  TL.attach = { attach, download, alreadyAttached, sleep, grew, forgetPlaced, rankedInputs };
+  TL.attach = { attach, download, alreadyAttached, sleep, grew, forgetPlaced, rankedInputs, waiting };
 })();

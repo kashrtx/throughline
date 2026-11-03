@@ -169,6 +169,7 @@
     TL.pill.update({
       logged,
       since,
+      waiting: TL.attach.waiting(),
       every: every(),
       enabled: settings.enabled,
       visible: settings.showPill
@@ -559,6 +560,7 @@
             key: cid,
             every: every(),
             carry: rec && rec.carry ? { ...rec.carry } : null,
+            waiting: TL.attach.waiting(),
             willSend: picked.turns.length,
             fromStart: picked.fromStart,
             origin: picked.origin,

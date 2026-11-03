@@ -65,10 +65,9 @@
       </div>
       <div id="carryPick">
         <p class="hint">Bring a roleplay across, from this site or another. Its whole log goes on your next message and stays at the top of every checkpoint after.</p>
-        <div class="carry-row">
-          <select id="carryFrom" aria-label="Chat to continue from"></select>
-          <button id="carryGo" class="ghost small">Bring it here</button>
-        </div>
+        <input id="carryFilter" class="filter" type="search" placeholder="Find a chat" aria-label="Find a chat" hidden />
+        <div id="carryList" class="chat-list" role="listbox" aria-label="Chat to continue from"></div>
+        <button id="carryGo" class="ghost wide" disabled>Pick a chat to bring here</button>
       </div>
     </section>
 
