@@ -299,9 +299,7 @@
    * Inline citations arrive wrapped in private-use characters.
    */
   function clean(text) {
-    return String(text || '')
-      .replace(/\ue200[^\ue201]*\ue201/g, '')
-      .replace(/[\ue200-\ue2ff]/g, '')
+    return C.tidyReply(C.unwrapLayout(text))
       .replace(/^:::writing\{[^\n]*\}[ \t]*$/gm, '')
       .replace(/^:::[ \t]*$/gm, '')
       .replace(/[ \t]+\n/g, '\n')
@@ -334,10 +332,25 @@
 
   const READABLE = new Set(['text', 'multimodal_text']);
 
-  /** Turn the active path into exchanges: a user message, then every reply to it. */
+  /**
+   * Turn the active path into exchanges: a user message, then every reply to it.
+   *
+   * Before a web search ChatGPT often sends a short note of what it is about to
+   * do ("I'll check the earlier story details…"), as its own message, then calls
+   * the tool, then writes the real reply. Those notes are not part of the story,
+   * and a model reading them back may start writing them too. They are easy to
+   * recognise by where they sit: text followed by a tool call in the same turn.
+   * They are dropped whenever the turn also has a real reply.
+   */
   function toTurns(messages) {
     const turns = [];
     let cur = null;
+    const finish = () => {
+      if (!cur || !cur.parts) return;
+      const real = cur.parts.filter((p) => !p.beforeTool);
+      cur.m = (real.length ? real : cur.parts).map((p) => p.text).join('\n\n');
+      delete cur.parts;
+    };
     for (const msg of messages) {
       if (!msg || !msg.author) continue;
       const meta = msg.metadata || {};
@@ -347,24 +360,32 @@
 
       if (role === 'user') {
         if (!READABLE.has(type)) continue; // custom instructions and other context blocks
+        finish();
         const files = (Array.isArray(meta.attachments) ? meta.attachments : [])
           .map((a) => (a && (a.name || a.file_name)) || '')
           .filter(Boolean);
-        cur = { id: msg.id, u: C.withAttachments(clean(partsText(msg.content)), files), m: '', files };
+        cur = { id: msg.id, u: C.withAttachments(clean(partsText(msg.content)), files), m: '', files, parts: [] };
         turns.push(cur);
         continue;
       }
-      if (role !== 'assistant') continue; // tool output, system notes
-      if (msg.recipient && msg.recipient !== 'all') continue; // calls to tools
+      const toolStep = role === 'tool' || (role === 'assistant' && msg.recipient && msg.recipient !== 'all');
+      if (toolStep) {
+        // Whatever was said before this in the turn was a note about the tool call.
+        if (cur && cur.parts) cur.parts.forEach((p) => (p.beforeTool = true));
+        continue;
+      }
+      if (role !== 'assistant') continue; // system notes
+      if (msg.channel === 'commentary' || msg.channel === 'analysis') continue; // notes, not the reply
       if (!READABLE.has(type)) continue; // reasoning, code runs, browsing displays
       const text = clean(partsText(msg.content) || dilFallback(meta));
       if (!text) continue;
       if (!cur) {
-        cur = { id: msg.id, u: '', m: '', files: [] };
+        cur = { id: msg.id, u: '', m: '', files: [], parts: [] };
         turns.push(cur);
       }
-      cur.m = cur.m ? cur.m + '\n\n' + text : text;
+      cur.parts.push({ text, beforeTool: false });
     }
+    finish();
     return turns;
   }
 

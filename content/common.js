@@ -243,7 +243,75 @@
     }
   }
 
+  /**
+   * Interface leftovers that sometimes ride along in a reply's text: ChatGPT's
+   * citation tags, its private-use citation marks, and links to files that only
+   * exist inside its sandbox.
+   */
+  function tidyReply(text) {
+    const cleaned = String(text || '')
+      .replace(/<Cite\b[^>]*\/>/g, '')
+      .replace(/<Cite\b[^>]*>([\s\S]*?)<\/Cite>/g, '$1')
+      .replace(/\ue200[^\ue201]*\ue201/g, '')
+      .replace(/[\ue200-\ue2ff]/g, '')
+      .replace(/!?\[([^\]]*)\]\(sandbox:([^)\s]*)\)/g, (m, label, path) => {
+        let name = path.split('/').pop() || '';
+        try { name = decodeURIComponent(name); } catch (_) { /* keep as is */ }
+        return `[file: ${name || label}]`;
+      });
+    // Spacing is only tidied outside code blocks; code stays exactly as written.
+    return cleaned
+      .split(/(```[\s\S]*?```)/g)
+      .map((part, i) =>
+        i % 2
+          ? part
+          : part
+              .replace(/(\S)[ \t]+([.,;:!?])(?=\s|$)/g, '$1$2') // the gap a removed citation leaves
+              .replace(/(\S)[ \t]{2,}/g, '$1 ') // mid-line only: indentation carries structure
+              .replace(/[ \t]+\n/g, '\n')
+              .replace(/\n{3,}/g, '\n\n')
+      )
+      .join('')
+      .trim();
+  }
+
+  /**
+   * ChatGPT's styled replies are written in a small layout language: <box>,
+   * <row>, <text>, <Entity>, <Link>, <AsyncImage>. On the page they render as
+   * cards and pictures; in a log they are noise wrapped around real words, and
+   * sometimes the words matter (a headstone, a letter, a sign). Keep every word,
+   * lose the markup. Image searches and icons have no words worth keeping.
+   */
+  function unwrapLayout(text) {
+    let s = String(text || '');
+    if (!/<(?:box|row|col|stack|text|caption|Entity|Link|AsyncImage|AsyncImageGroup|icon)\b/.test(s)) return s;
+    const attr = (tag, name) => {
+      const m = new RegExp(name + '\\s*=\\s*"([^"]*)"').exec(tag);
+      return m ? m[1] : '';
+    };
+    s = s
+      .replace(/<(?:AsyncImage|AsyncImageGroup|icon)\b[^>]*\/>/g, '')
+      .replace(/<Entity\b[^>]*\/>/g, (tag) => attr(tag, 'value') || attr(tag, 'name'))
+      .replace(/<Entity\b[^>]*>([\s\S]*?)<\/Entity>/g, '$1')
+      .replace(/<Link\b[^>]*\/>/g, (tag) => attr(tag, 'title') || attr(tag, 'label'))
+      .replace(/<Link\b[^>]*>([\s\S]*?)<\/Link>/g, '$1')
+      .replace(/<text\b([^>]*)>([\s\S]*?)<\/text>/g, (m, attrs, inner) =>
+        /\bitalic\b/.test(attrs) && inner.trim() ? `*${inner.trim()}*` : inner)
+      .replace(/<caption\b[^>]*>([\s\S]*?)<\/caption>/g, '$1');
+    // Layout containers, innermost first: keep their lines, drop the indentation
+    // they were only given to sit inside the box.
+    for (let i = 0; i < 6; i++) {
+      const next = s.replace(/<(box|row|col|stack)\b[^>]*>((?:(?!<\1\b)[\s\S])*?)<\/\1>/g, (m, tag, inner) =>
+        inner.split('\n').map((l) => l.trim()).filter(Boolean).join('\n'));
+      if (next === s) break;
+      s = next;
+    }
+    return s.replace(/<\/?(?:box|row|col|stack)\b[^>]*>/g, '').replace(/\n{3,}/g, '\n\n');
+  }
+
   TL.common = {
+    tidyReply,
+    unwrapLayout,
     ANCHOR_LABEL,
     ANCHOR_NAME,
     textHash,

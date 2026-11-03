@@ -174,7 +174,14 @@ The file is the record, but a few things make it easier to use:
 - **Standing notes twice.** Once at the top, and again at the very end, because a
   model weighs the end of a long file most heavily.
 - **No bookkeeping.** The note that a checkpoint file was attached to a message is
-  left out of the file. Your own attachments are still listed.
+  left out of the file. Your own attachments are still listed. A log attached to
+  the very first message is the one exception: it is noted as an earlier log of
+  the story, so the model knows the story began before this file does.
+- **No interface leftovers from ChatGPT.** Its citation tags, the notes it writes
+  before a web search ("I'll check the earlier story details…"), links into its
+  sandbox, and the layout markup of its styled replies (`<box>`, `<text>`,
+  `<Entity>`) are taken out. The words inside the layout are kept, so a headstone
+  or a letter still reads as written. Code blocks are never touched.
 
 ### Standing notes
 

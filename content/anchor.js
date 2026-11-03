@@ -15,6 +15,7 @@
  */
 (() => {
   const TL = (window.__throughline ||= {});
+  const C = TL.common;
 
   const PREFIX = 'throughline-';
 
@@ -320,18 +321,41 @@
    * Our own checkpoint files are bookkeeping, not part of the story, so the note
    * that one was attached is left out of the file. Any other attachment stays.
    */
-  function cleanForFile(t) {
+  function cleanForFile(t, { site = '', first = false } = {}) {
     const strip = (text) =>
       String(text || '')
         .replace(/\n*\[attached: ([^\]]*)\]/g, (whole, list) => {
-          const rest = list
-            .split(',')
-            .map((x) => x.trim())
-            .filter((x) => x && x !== 'memory anchor' && !/throughline-/i.test(x));
+          const names = list.split(',').map((x) => x.trim()).filter(Boolean);
+          const ours = names.some((x) => x === 'memory anchor' || /throughline-/i.test(x));
+          const rest = names.filter((x) => x !== 'memory anchor' && !/throughline-/i.test(x));
+          // A log on the very first message is the story from before this
+          // conversation. Its contents aren't in this file, so say so rather than
+          // let the model assume the story started here.
+          if (ours && first) rest.unshift('an earlier log of this story, not reproduced in this file');
           return rest.length ? `\n\n[attached: ${rest.join(', ')}]` : '';
         })
         .trim();
-    return { u: strip(t.u), m: t.m || '' };
+    let m = t.m || '';
+    if (site === 'chatgpt') m = dropProgressNote(C.unwrapLayout(m));
+    m = C.tidyReply(m);
+    return { u: strip(t.u), m };
+  }
+
+  /**
+   * Older ChatGPT records can still hold the note it writes before a web search
+   * ("I'll check the earlier story details…") at the top of a reply. Recognised
+   * narrowly: a short opening paragraph in the assistant's own voice that talks
+   * about checking or reading, followed by a reply several times its length.
+   */
+  function dropProgressNote(m) {
+    const at = m.indexOf('\n\n');
+    if (at < 0) return m;
+    const head = m.slice(0, at);
+    const rest = m.slice(at + 2);
+    if (head.length > 420 || rest.length < head.length * 3) return m;
+    if (!/^(?:I[’']ll|I[’']m|I will|Let me|First,? I[’']ll)\b/.test(head)) return m;
+    if (!/\b(?:check|checking|search|look(?:ing)? (?:up|at|through|back)|verify|read|reading|review|go(?:ing)? through|confirm)\b/i.test(head)) return m;
+    return rest;
   }
 
   const NAMES_NOTE =
@@ -349,7 +373,14 @@
       'monday tuesday wednesday thursday friday saturday sunday january february march april may june july ' +
       'august september october november december chapter scene part note notes ooc end log me you said ' +
       'is are was were be been being do does did have has had will would could should might must shall ' +
-      'mr mrs ms dr sir lady lord miss').split(/\s+/)
+      'mr mrs ms dr sir lady lord miss ' +
+      // Sounds and interjections that get capitalised at the start of a line of dialogue.
+      'yeah yep yup nope nah mhm mm mmm hm hmm hmph huh eh ehh heh hah ha haha hahaha ahaha hehe ehehe ' +
+      'hehehe ohoho ufufu fufu fufufu tch ugh urgh gah whoa wow ooh oooh aww aw yay ow ouch phew psst ' +
+      'shh hush ahem uhh umm er erm oops welp ok okay alright fine good great thanks bye ' +
+      'midnight noon dawn dusk sunrise sunset ' +
+      // Forms of address, not names.
+      'lordship ladyship majesty highness grace excellency milady milord sire madam master mistress').split(/\s+/)
   );
 
   /**
@@ -400,9 +431,24 @@
       // Drawn-out sounds ("Aaaah", "Mmmmy", "Mma") and stammers ("Ah-ba") are not names.
       if (/(\p{L})\1\1/u.test(k) || (k.length <= 4 && /^(\p{L})\1/u.test(k))) continue;
       if (k.includes('-') && NOT_NAMES.has(k.split('-')[0])) continue;
+      // Laughter and other doubled sounds: "Hehe", "Ehehe", "Ohoho", "Fufu".
+      if (k.length <= 8 && /^\p{L}?(\p{L}{2})\1+\p{L}?$/u.test(k)) continue;
       if (e.in.size < 3 || e.mid < 2) continue;
       if ((lower.get(k) || 0) > e.hits * 0.15) continue;
       picked.push([w, e]);
+    }
+    // "Emilia-sama" and "Kaushal-kun" are the same people as "Emilia" and
+    // "Kaushal". When the plain name is listed, its honorific forms are folded in.
+    const HONORIFIC = /^(.+?)-(?:sama|san|kun|chan|tan|dono|sensei|senpai|sempai|nee|nii|neesan|niisan|neesama|niisama|onee|onii)$/i;
+    const plain = new Map(picked.map(([w, e]) => [w.toLowerCase(), e]));
+    for (let i = picked.length - 1; i >= 0; i--) {
+      const m = HONORIFIC.exec(picked[i][0]);
+      const base = m && plain.get(m[1].toLowerCase());
+      if (!base) continue;
+      const e = picked[i][1];
+      base.first = Math.min(base.first, e.first);
+      base.last = Math.max(base.last, e.last);
+      picked.splice(i, 1);
     }
     picked.sort((a, b) => b[1].in.size - a[1].in.size || a[1].first - b[1].first);
     return picked
@@ -602,7 +648,11 @@
     // chat's own exchanges count; a carried-over transcript has its own files.
     const checkpoint = picked.turns.filter(carriesAnchor).length + 1;
     const carried = (rec.carry && Array.isArray(rec.carried) ? rec.carried : []).filter((t) => t.u || t.m);
-    const all = carried.concat(picked.turns).map(cleanForFile);
+    const carriedFrom = rec.carry ? rec.carry.provider : '';
+    const here = (TL.site && TL.site.id) || '';
+    const all = carried
+      .map((t, i) => cleanForFile(t, { site: carriedFrom, first: i === 0 }))
+      .concat(picked.turns.map((t, i) => cleanForFile(t, { site: here, first: !carried.length && i === 0 })));
     const shaped = fit(all, settings);
     const now = new Date();
     const site = (TL.site && TL.site.label) || '';
