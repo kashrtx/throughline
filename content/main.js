@@ -563,6 +563,7 @@
             every: every(),
             carry: rec && rec.carry ? { ...rec.carry } : null,
             waiting: TL.attach.waiting(),
+            canType: !!TL.dom.composer(),
             willSend: picked.turns.length,
             fromStart: picked.fromStart,
             origin: picked.origin,
@@ -604,6 +605,12 @@
           }
           const out = await backfill();
           reply({ ...out, how: 'page', serverReason: viaServer.reason });
+          break;
+        }
+        case 'insertText': {
+          const out = await TL.attach.insertText(String((msg && msg.text) || ''));
+          TL.log.info(out.ok ? `prompt put in the message box (${out.how})` : `could not put the prompt in: ${out.reason}`);
+          reply(out);
           break;
         }
         case 'carryFrom': {

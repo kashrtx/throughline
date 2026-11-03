@@ -47,6 +47,21 @@ const ui = {
   carryFilter: el('carryFilter'),
   carryGo: el('carryGo'),
   nameIndex: el('nameIndex'),
+  tabMemory: el('tabMemory'),
+  tabPrompts: el('tabPrompts'),
+  promptsPane: el('promptsPane'),
+  promptPick: el('promptPick'),
+  rpFields: el('rpFields'),
+  rpFieldList: el('rpFieldList'),
+  rpMissing: el('rpMissing'),
+  rpClear: el('rpClear'),
+  promptNote: el('promptNote'),
+  promptPut: el('promptPut'),
+  promptCopy: el('promptCopy'),
+  promptPreviewBox: el('promptPreviewBox'),
+  promptPreview: el('promptPreview'),
+  carryPrompt: el('carryPrompt'),
+  carryPromptKind: el('carryPromptKind'),
   notes: el('notes'),
   anchor: el('anchor'),
   save: el('save'),
@@ -234,6 +249,8 @@ function render() {
 
   renderEvery(every);
   renderCarry();
+  renderCarryPrompt();
+  renderPrompts();
 
   if (document.activeElement !== ui.notes) ui.notes.value = settings.notes || '';
   ui.trimOlder.checked = !!settings.trimOlder;
@@ -286,6 +303,7 @@ async function refresh() {
     basis: status.basis || 'never',
     checkpoint: status.checkpoint || 1,
     carry: status.carry || null,
+    canType: status.canType !== false,
     waiting: !!status.waiting,
     key: status.key || ''
   };
@@ -516,10 +534,18 @@ ui.carryGo.addEventListener('click', async () => {
   if (!from) return;
   ui.carryGo.disabled = true;
   setStatus('Bringing it over…');
+  const source = chats.find((c) => c.cid === from);
   const out = await ask('carryFrom', { from });
   if (out && out.ok) {
     picked = '';
     setStatus(`Attached ${out.count} exchanges. Write your next message and send.`, 'good');
+    if (uiState.carryPrompt) {
+      const kind = uiState.carryPromptKind || 'continue-rp';
+      const text = P.build(kind, { from: source ? LABEL[source.provider] || '' : '' });
+      if (await putPrompt(text)) {
+        setStatus(`Attached ${out.count} exchanges, with the starter prompt in the message box. Read it over, then send.`, 'good');
+      }
+    }
   } else {
     setStatus((out && out.reason) || 'Could not bring that chat over.', 'bad');
   }
@@ -628,8 +654,256 @@ function showVersion() {
   }
 }
 
+/* ---------------------------------------------------------------- tabs */
+
+// Panel state that isn't a setting: kept apart from `settings`, because every
+// change to settings wakes the extension in every open chat tab.
+const UI_DEFAULTS = { tab: 'memory', promptKind: 'continue-rp', carryPrompt: true, carryPromptKind: 'continue-rp' };
+let uiState = { ...UI_DEFAULTS };
+let fields = {};
+
+async function loadUiState() {
+  const got = await chrome.storage.local.get(['ui', 'promptFields']);
+  uiState = { ...UI_DEFAULTS, ...(got.ui || {}) };
+  fields = { ...(got.promptFields || {}) };
+}
+
+function saveUi(patch) {
+  uiState = { ...uiState, ...patch };
+  chrome.storage.local.set({ ui: uiState });
+}
+
+function showTab(name, focus) {
+  const prompts = name === 'prompts';
+  ui.tabMemory.setAttribute('aria-selected', String(!prompts));
+  ui.tabPrompts.setAttribute('aria-selected', String(prompts));
+  ui.tabMemory.tabIndex = prompts ? -1 : 0;
+  ui.tabPrompts.tabIndex = prompts ? 0 : -1;
+  ui.body.hidden = prompts;
+  ui.promptsPane.hidden = !prompts;
+  if (focus) (prompts ? ui.tabPrompts : ui.tabMemory).focus();
+  if (uiState.tab !== name) saveUi({ tab: name });
+  if (prompts) renderPrompts(true);
+}
+
+ui.tabMemory.addEventListener('click', () => showTab('memory'));
+ui.tabPrompts.addEventListener('click', () => showTab('prompts'));
+for (const tab of [ui.tabMemory, ui.tabPrompts]) {
+  tab.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    showTab(ui.tabPrompts.getAttribute('aria-selected') === 'true' ? 'memory' : 'prompts', true);
+  });
+}
+
+/* ------------------------------------------------------------- prompts */
+
+const P = window.TLPrompts;
+
+/** Where this chat came from, so a moved chat's prompt can say so. */
+function promptContext(kind) {
+  const ctx = { from: state.carry ? LABEL[state.carry.provider] || '' : '' };
+  if (kind === 'new-rp') ctx.fields = fields;
+  return ctx;
+}
+
+function currentPrompt() {
+  return P.build(uiState.promptKind, promptContext(uiState.promptKind));
+}
+
+let pickBuilt = false;
+let fieldsBuilt = false;
+
+function buildPick() {
+  if (pickBuilt) return;
+  pickBuilt = true;
+  let group = '';
+  for (const k of P.KINDS) {
+    if (k.group !== group) {
+      group = k.group;
+      const g = document.createElement('p');
+      g.className = 'eyebrow group';
+      g.textContent = group;
+      ui.promptPick.append(g);
+    }
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'kind';
+    b.setAttribute('role', 'radio');
+    b.dataset.kind = k.id;
+    const t = document.createElement('span');
+    t.className = 'title';
+    t.textContent = k.title;
+    const a = document.createElement('span');
+    a.className = 'about';
+    a.textContent = k.about;
+    b.append(t, a);
+    ui.promptPick.append(b);
+  }
+}
+
+function buildFields() {
+  if (fieldsBuilt) return;
+  fieldsBuilt = true;
+  const LONG = new Set(['me', 'where', 'opening']);
+  for (const f of P.FIELDS) {
+    const id = 'rp_' + f.key;
+    const wrap = document.createElement('div');
+    wrap.className = 'rp-field';
+    const label = document.createElement('label');
+    label.htmlFor = id;
+    label.textContent = f.label + (f.required ? '' : ' (optional)');
+    const input = document.createElement(LONG.has(f.key) ? 'textarea' : 'input');
+    input.id = id;
+    input.dataset.key = f.key;
+    input.placeholder = f.short || f.hint;
+    if (input.tagName === 'TEXTAREA') input.rows = f.key === 'opening' ? 4 : 3;
+    else input.type = 'text';
+    input.value = fields[f.key] || '';
+    wrap.append(label, input);
+    ui.rpFieldList.append(wrap);
+  }
+}
+
+let fieldsTimer = null;
+ui.rpFieldList.addEventListener('input', (e) => {
+  const key = e.target && e.target.dataset && e.target.dataset.key;
+  if (!key) return;
+  fields[key] = e.target.value;
+  renderPrompts(true);
+  clearTimeout(fieldsTimer);
+  // Saved as you type, so closing the panel halfway through loses nothing.
+  fieldsTimer = setTimeout(() => chrome.storage.local.set({ promptFields: fields }), 400);
+});
+
+ui.rpClear.addEventListener('click', () => {
+  fields = {};
+  chrome.storage.local.set({ promptFields: {} });
+  ui.rpFieldList.querySelectorAll('[data-key]').forEach((n) => (n.value = ''));
+  renderPrompts(true);
+  setStatus('Boxes cleared.');
+});
+
+ui.promptPick.addEventListener('click', (e) => {
+  const b = e.target.closest('button.kind');
+  if (!b) return;
+  saveUi({ promptKind: b.dataset.kind });
+  renderPrompts(true);
+});
+ui.promptPick.addEventListener('keydown', (e) => {
+  if (!['ArrowDown', 'ArrowUp'].includes(e.key)) return;
+  const all = [...ui.promptPick.querySelectorAll('button.kind')];
+  const at = all.indexOf(document.activeElement);
+  const next = all[Math.max(0, Math.min(all.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))];
+  if (next) { e.preventDefault(); next.focus(); next.click(); }
+});
+
+let lastPreview = '';
+
+/** Redraw the Prompts tab. Cheap when nothing changed; never steals focus. */
+function renderPrompts(force) {
+  if (ui.promptsPane.hidden && !force) return;
+  buildPick();
+  buildFields();
+  const kind = P.KINDS.find((k) => k.id === uiState.promptKind) || P.KINDS[0];
+  ui.promptPick.querySelectorAll('button.kind').forEach((b) => {
+    const on = b.dataset.kind === kind.id;
+    b.setAttribute('aria-checked', String(on));
+    b.tabIndex = on ? 0 : -1;
+  });
+  ui.rpFields.hidden = kind.id !== 'new-rp';
+
+  const gaps = kind.id === 'new-rp' ? P.missing(fields) : [];
+  ui.rpMissing.textContent = gaps.length ? `Still to fill in: ${gaps.join(', ')}. Empty boxes show as {placeholders} in the prompt.` : '';
+
+  // Tell people what to send it with.
+  let note = '';
+  if (kind.needsLog) {
+    if (live && state.waiting) note = 'A log is already in your message box, so this goes with it.';
+    else if (live) note = 'Send it with a log attached: use Attach now on the Memory tab, or Continue from another chat.';
+    else note = 'Open a chat on Gemini, ChatGPT or Claude to put it in the message box, or copy it from here.';
+  } else {
+    note = live ? 'Start a new chat, then put this in the message box and send.' : 'Open a new chat on Gemini, ChatGPT or Claude, then come back here.';
+  }
+  if (state.carry && kind.needsLog) note += ` It says the chat moved over from ${LABEL[state.carry.provider] || 'another site'}.`;
+  ui.promptNote.textContent = note;
+
+  ui.promptPut.disabled = !live || state.canType === false;
+  ui.promptPut.title = ui.promptPut.disabled ? 'No message box on this page' : '';
+
+  const text = currentPrompt();
+  if (text !== lastPreview && document.activeElement !== ui.promptPreview) {
+    ui.promptPreview.value = text;
+    lastPreview = text;
+  }
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    /* fall back below; some mobile browsers refuse the clipboard API */
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch (_) {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
+
+ui.promptCopy.addEventListener('click', async () => {
+  const text = currentPrompt();
+  if (await copyText(text)) {
+    setStatus('Copied. Paste it into your message.', 'good');
+  } else {
+    // Last resort: show it selected, so a long-press copies it.
+    ui.promptPreviewBox.open = true;
+    ui.promptPreview.focus();
+    ui.promptPreview.select();
+    setStatus('This browser blocked copying. The prompt is selected in the preview; copy it from there.', 'bad');
+  }
+});
+
+async function putPrompt(text) {
+  const out = await ask('insertText', { text });
+  if (out && out.ok) {
+    setStatus(out.how === 'already there' ? 'That prompt is already in the message box.' : 'In the message box. Read it over, then send.', 'good');
+    return true;
+  }
+  setStatus(((out && out.reason) || 'Could not reach the page') + '. Use Copy instead.', 'bad');
+  return false;
+}
+
+ui.promptPut.addEventListener('click', async () => {
+  ui.promptPut.disabled = true;
+  await putPrompt(currentPrompt());
+  ui.promptPut.disabled = false;
+});
+
+/* ------------------------------------- starter prompt with a carry-over */
+
+ui.carryPrompt.addEventListener('change', () => saveUi({ carryPrompt: ui.carryPrompt.checked }));
+ui.carryPromptKind.addEventListener('change', () => saveUi({ carryPromptKind: ui.carryPromptKind.value }));
+
+function renderCarryPrompt() {
+  ui.carryPrompt.checked = !!uiState.carryPrompt;
+  if (document.activeElement !== ui.carryPromptKind) ui.carryPromptKind.value = uiState.carryPromptKind;
+  ui.carryPromptKind.disabled = !uiState.carryPrompt;
+}
+
 (async () => {
   showVersion();
+  await loadUiState();
   const tab = await activeTab();
   const match = tab && tab.url && SITES.find((s) => tab.url.startsWith(s.prefix));
   if (match) {
@@ -640,5 +914,6 @@ function showVersion() {
   }
   await loadChats();
   await refresh();
+  showTab(uiState.tab === 'prompts' ? 'prompts' : 'memory');
   setInterval(refresh, 2000);
 })();

@@ -16,7 +16,12 @@
     </button>
   </header>
 
-  <main id="body">
+  <nav class="tabs" role="tablist" aria-label="Throughline">
+    <button role="tab" id="tabMemory" aria-controls="body" aria-selected="true">Memory</button>
+    <button role="tab" id="tabPrompts" aria-controls="promptsPane" aria-selected="false" tabindex="-1">Prompts</button>
+  </nav>
+
+  <main id="body" role="tabpanel" aria-labelledby="tabMemory">
     <section class="card" id="meterCard">
       <p class="eyebrow">Since the last anchor</p>
       <div class="meter" id="meter" aria-hidden="true"></div>
@@ -67,6 +72,16 @@
         <p class="hint">Bring a roleplay across, from this site or another. Its whole log goes on your next message and stays at the top of every checkpoint after.</p>
         <input id="carryFilter" class="filter" type="search" placeholder="Find a chat" aria-label="Find a chat" hidden />
         <div id="carryList" class="chat-list" role="listbox" aria-label="Chat to continue from"></div>
+        <label class="check carry-prompt">
+          <input type="checkbox" id="carryPrompt" />
+          <span>Also put a starter prompt in the message box
+            <select id="carryPromptKind" aria-label="Which starter prompt">
+              <option value="continue-rp">Roleplay</option>
+              <option value="work">Work</option>
+              <option value="continue">Just continue</option>
+            </select>
+          </span>
+        </label>
         <button id="carryGo" class="ghost wide" disabled>Pick a chat to bring here</button>
       </div>
     </section>
@@ -120,8 +135,34 @@
     </section>
   </main>
 
+  <main id="promptsPane" role="tabpanel" aria-labelledby="tabPrompts" hidden>
+    <p class="lead">First messages that make the model read your log properly and rebuild what it needs to remember, right in the chat.</p>
+
+    <div id="promptPick" class="prompt-pick" role="radiogroup" aria-label="Starter prompt"></div>
+
+    <section id="rpFields" class="rp-fields" hidden>
+      <p class="eyebrow">Your new story</p>
+      <div id="rpFieldList"></div>
+      <p class="hint" id="rpMissing"></p>
+      <button id="rpClear" class="link" type="button">Clear the boxes</button>
+    </section>
+
+    <p class="hint" id="promptNote"></p>
+
+    <section class="actions">
+      <button id="promptPut" class="primary">Put in message box</button>
+      <button id="promptCopy" class="ghost">Copy</button>
+    </section>
+
+    <details id="promptPreviewBox" class="preview">
+      <summary>Preview</summary>
+      <textarea id="promptPreview" readonly rows="12" aria-label="The prompt, as it will be sent"></textarea>
+    </details>
+  </main>
+
   <footer id="status" role="status"></footer>
 
+  <script src="prompts.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

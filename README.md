@@ -15,6 +15,15 @@ model gets the whole conversation back alongside it.
 You never have to export anything by hand. It knows which site it is on by
 itself, and you can carry a chat from one site to another without losing a line.
 
+### What's new in 4.0.0
+
+- **A Prompts tab.** Starter prompts for the first message of a chat, so the
+  model reads your log properly and rebuilds what it needs to remember right in
+  the chat. Each one goes straight into the message box with one tap, or copies.
+  See [Starter prompts](#starter-prompts).
+- **Moving a chat brings its prompt.** When you use **Bring it here**, Throughline
+  can put the matching starter prompt in the message box along with the log.
+
 ### What's new in 3.0.0
 
 - **ChatGPT and Claude**, alongside Gemini. Each is read the way it needs to be:
@@ -182,6 +191,39 @@ The file is the record, but a few things make it easier to use:
   sandbox, and the layout markup of its styled replies (`<box>`, `<text>`,
   `<Entity>`) are taken out. The words inside the layout are kept, so a headstone
   or a letter still reads as written. Code blocks are never touched.
+
+### Starter prompts
+
+The **Prompts** tab holds first messages for a chat. A log file carries the
+whole conversation, but the model still has to read it well, and its reply is
+what stays in the chat as you go on. These prompts make that first reply count.
+
+| Prompt | When | What the model does |
+| --- | --- | --- |
+| **Continue a roleplay** | A story moves to a new chat or a new site | Reads the whole log, checks canon on the web, and writes a full story bible: premise and your rules, every character's looks, voice and whereabouts, relationships, who knows what, timeline, places, objects, open threads, style and the current scene. Then it waits for you |
+| **New roleplay** | A fresh story in any world | Fill in World, My character, Opening and any optional boxes. It researches the world, then opens the scene from your opening |
+| **Continue a project** | Work moves to a new chat | Writes a project brief: goal, requirements, decisions and why, current state, problems already solved, open questions, next steps. Checks facts that go out of date |
+| **Refresh the summary** | Every hundred exchanges or so | Updates the bible or brief with what changed, or rebuilds it if it has scrolled out of view |
+| **Just continue** | Any time | Reads the log and carries straight on, no recap |
+
+Both roleplay prompts include the same rules for the whole chat: stay in
+character and step out only when you write OOC: or [brackets]; dialogue as
+Name: "speech", actions in *italics*, narration in "you"; never write your
+character for you; (parentheses) direct the story, including making another
+character act; "..." continues the scene; only characters present can react,
+and they know only what they saw, heard or were told; characters act on their
+own and are allowed to leave, distrust or misunderstand you; a living world with
+weather, crowds and routines; nothing forced; consequences that last; and web
+search instead of guessing canon.
+
+**Put in message box** types the prompt into the chat on whichever site you are
+on, after anything already there, and never sends it. Read it over and press
+send yourself. **Copy** is there for anywhere else; if a mobile browser blocks
+copying, the prompt is shown selected in the preview so you can copy it by hand.
+What you type into the New roleplay boxes is saved as you go.
+
+The wording of every prompt lives in `popup/prompts.js`, so it can be changed
+without touching anything else.
 
 ### Standing notes
 
@@ -502,6 +544,7 @@ content/
   pill.js                  the on-page marker, in a shadow root
   main.js                  the loop that ties it together
 popup/                     the panel
+  prompts.js               the starter prompts, all wording in one place
 icons/
 ```
 

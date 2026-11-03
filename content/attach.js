@@ -251,6 +251,79 @@
     placed = { name: '', at: 0 };
   }
 
+  /* --------------------------------------------------- typing a prompt */
+
+  const bare = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+  function boxText(box) {
+    return box.tagName === 'TEXTAREA' || box.tagName === 'INPUT' ? box.value : box.innerText || box.textContent || '';
+  }
+
+  function caretToEnd(box) {
+    const range = document.createRange();
+    range.selectNodeContents(box);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  /**
+   * Put text in the message box without sending it.
+   *
+   * Each site's editor is different (Gemini's Quill, ChatGPT's ProseMirror,
+   * Claude's Tiptap), so this tries the gentlest way first and confirms it
+   * worked before trying the next. Text already in the box is kept and the
+   * prompt goes after it. Nothing is ever sent.
+   *
+   * @returns {Promise<{ok: boolean, how?: string, reason?: string}>}
+   */
+  async function insertText(text) {
+    const box = TL.dom.composer();
+    if (!box) return { ok: false, reason: 'no message box on this page' };
+    const probe = bare(text).slice(0, 80);
+    const landed = () => bare(boxText(box)).includes(probe);
+    if (landed()) return { ok: true, how: 'already there' };
+    const lead = boxText(box).trim() ? '\n\n' : '';
+    const payload = lead + text;
+
+    // A plain text field: set the value the way the page's framework will notice.
+    if (box.tagName === 'TEXTAREA' || box.tagName === 'INPUT') {
+      const proto = box.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+      box.focus();
+      setter.call(box, box.value + payload);
+      box.dispatchEvent(new Event('input', { bubbles: true }));
+      return landed() ? { ok: true, how: 'typed' } : { ok: false, reason: 'the message box would not take the text' };
+    }
+
+    box.focus();
+    caretToEnd(box);
+    // Typing is the gentlest: the editor sees ordinary input. A long paste, by
+    // contrast, gets turned into an attachment on some sites.
+    try {
+      document.execCommand('insertText', false, payload);
+    } catch (_) {
+      /* fall through */
+    }
+    await sleep(220);
+    if (landed()) return { ok: true, how: 'typed' };
+
+    caretToEnd(box);
+    const dt = new DataTransfer();
+    dt.setData('text/plain', payload);
+    box.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+    await sleep(260);
+    if (landed()) return { ok: true, how: 'pasted' };
+
+    box.dispatchEvent(
+      new InputEvent('beforeinput', { inputType: 'insertFromPaste', data: payload, dataTransfer: dt, bubbles: true, cancelable: true })
+    );
+    await sleep(260);
+    if (landed()) return { ok: true, how: 'inserted' };
+    return { ok: false, reason: 'the message box would not take the text' };
+  }
+
   function download(text, name, type) {
     const url = URL.createObjectURL(new Blob([text], { type }));
     const a = document.createElement('a');
@@ -262,5 +335,5 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
-  TL.attach = { attach, download, alreadyAttached, sleep, grew, forgetPlaced, rankedInputs, waiting };
+  TL.attach = { attach, download, alreadyAttached, sleep, grew, forgetPlaced, rankedInputs, waiting, insertText };
 })();
