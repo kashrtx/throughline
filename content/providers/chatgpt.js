@@ -239,7 +239,7 @@
     if (!force && token.value && Date.now() - token.at < 10 * 60 * 1000) return token.value;
     const res = await C.fetchWithTimeout('/api/auth/session', { credentials: 'include' }, 15000);
     if (!res.ok) throw new Error('session check failed: HTTP ' + res.status);
-    const data = await res.json().catch(() => null);
+    const data = await C.readJson(res, null);
     if (!data || !data.accessToken) throw new Error('not signed in');
     token = { value: data.accessToken, at: Date.now() };
     return token.value;
@@ -258,7 +258,7 @@
       // An expired token is the usual cause; fetch a fresh one once and retry.
       if ((res.status === 401 || res.status === 403) && attempt === 0) continue;
       if (!res.ok) throw new Error('conversation request failed: HTTP ' + res.status);
-      return res.json();
+      return C.readJson(res, null);
     }
     throw new Error('conversation request was refused');
   }

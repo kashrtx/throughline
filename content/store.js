@@ -13,6 +13,8 @@
  */
 (() => {
   const TL = (window.__throughline ||= {});
+  // Firefox's own promise-based API when it's there, Chrome's otherwise.
+  const EXT = globalThis.browser || globalThis.chrome;
 
   const DEFAULTS = {
     enabled: true,
@@ -46,14 +48,14 @@
   }
 
   async function getSettings() {
-    const got = await chrome.storage.local.get('settings');
+    const got = await EXT.storage.local.get('settings');
     return { ...DEFAULTS, ...(got.settings || {}) };
   }
 
   async function setSettings(patch) {
     const current = await getSettings();
     const next = { ...current, ...patch };
-    await chrome.storage.local.set({ settings: next });
+    await EXT.storage.local.set({ settings: next });
     return next;
   }
 
@@ -62,7 +64,7 @@
   }
 
   async function loadChat(cid) {
-    const got = await chrome.storage.local.get([key(cid), historyKey(cid), carryKey(cid)]);
+    const got = await EXT.storage.local.get([key(cid), historyKey(cid), carryKey(cid)]);
     const rec = { ...emptyRecord(), ...(got[key(cid)] || {}) };
     const stored = got[historyKey(cid)];
     if (stored) {
@@ -92,7 +94,7 @@
     delete live.page;           // re-read from the page within seconds anyway
     delete live.changed;
     delete live.carried;        // its own key
-    await chrome.storage.local.set({ [key(cid)]: live });
+    await EXT.storage.local.set({ [key(cid)]: live });
     await touchIndex(cid, rec);
   }
 
@@ -101,17 +103,17 @@
     if (/_pending$/.test(cid)) return;
     const size = Math.max(rec.order ? rec.order.length : 0, (rec.history || []).length);
     if (!size) return;
-    const got = await chrome.storage.local.get(INDEX);
+    const got = await EXT.storage.local.get(INDEX);
     const index = got[INDEX] || {};
     const entry = { p: rec.provider || 'gemini', t: rec.title || 'Untitled chat', n: size, s: rec.seen || Date.now() };
     const prev = index[cid];
     if (prev && prev.p === entry.p && prev.t === entry.t && prev.n === entry.n && entry.s - prev.s < 60000) return;
     index[cid] = entry;
-    await chrome.storage.local.set({ [INDEX]: index });
+    await EXT.storage.local.set({ [INDEX]: index });
   }
 
   async function listChats() {
-    const got = await chrome.storage.local.get(INDEX);
+    const got = await EXT.storage.local.get(INDEX);
     return Object.entries(got[INDEX] || {})
       .map(([cid, e]) => ({ cid, provider: e.p, title: e.t, count: e.n, seen: e.s }))
       .sort((a, b) => b.seen - a.seen);
@@ -119,25 +121,25 @@
 
   /** The earlier transcript a chat continues from, kept apart because it is big. */
   async function saveCarry(cid, turns) {
-    await chrome.storage.local.set({ [carryKey(cid)]: { turns, at: Date.now() } });
+    await EXT.storage.local.set({ [carryKey(cid)]: { turns, at: Date.now() } });
   }
 
   async function dropCarry(cid) {
-    await chrome.storage.local.remove(carryKey(cid));
+    await EXT.storage.local.remove(carryKey(cid));
   }
 
   async function saveHistory(cid, turns, complete) {
-    await chrome.storage.local.set({
+    await EXT.storage.local.set({
       [historyKey(cid)]: { turns, complete: !!complete, at: Date.now() }
     });
   }
 
   async function dropChat(cid) {
-    await chrome.storage.local.remove([key(cid), historyKey(cid), carryKey(cid)]);
-    const got = await chrome.storage.local.get(INDEX);
+    await EXT.storage.local.remove([key(cid), historyKey(cid), carryKey(cid)]);
+    const got = await EXT.storage.local.get(INDEX);
     if (got[INDEX] && got[INDEX][cid]) {
       delete got[INDEX][cid];
-      await chrome.storage.local.set({ [INDEX]: got[INDEX] });
+      await EXT.storage.local.set({ [INDEX]: got[INDEX] });
     }
   }
 
@@ -149,7 +151,7 @@
   async function freshPending(cid) {
     const old = await loadChat(cid);
     const keep = old.carry && old.carried.length && Date.now() - (old.carry.at || 0) < 6 * 3600 * 1000;
-    await chrome.storage.local.remove([key(cid), historyKey(cid)]);
+    await EXT.storage.local.remove([key(cid), historyKey(cid)]);
     if (!keep) await dropCarry(cid);
     const rec = await loadChat(cid);
     if (keep) rec.carry = old.carry;
@@ -304,7 +306,7 @@
 
   /** Keep storage tidy by dropping the least recently seen chats. */
   async function prune(maxConversations) {
-    const all = await chrome.storage.local.get(null);
+    const all = await EXT.storage.local.get(null);
     const chats = Object.keys(all)
       .filter((k) => k.startsWith('chat:'))
       .map((k) => ({ k, seen: all[k].seen || 0 }))
@@ -316,7 +318,7 @@
       const m = /^(hist|carry):(.*)$/.exec(k);
       if (m && !all[key(m[2])]) stale.push(k);
     }
-    if (stale.length) await chrome.storage.local.remove(stale);
+    if (stale.length) await EXT.storage.local.remove(stale);
     const index = all[INDEX] || {};
     let touched = false;
     for (const cid of Object.keys(index)) {
@@ -325,7 +327,7 @@
         touched = true;
       }
     }
-    if (touched) await chrome.storage.local.set({ [INDEX]: index });
+    if (touched) await EXT.storage.local.set({ [INDEX]: index });
   }
 
   TL.store = {

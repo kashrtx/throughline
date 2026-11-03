@@ -4,6 +4,20 @@
   "version": "4.0.0",
   "description": "Logs your chat on Gemini, ChatGPT and Claude and quietly re-attaches it as a file, so long conversations stop losing the thread. Includes starter prompts for roleplay and work.",
   "author": "Kaushal Bhingaradia",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "throughline@kashrtx.github.io",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    },
+    "gecko_android": {
+      "strict_min_version": "128.0"
+    }
+  },
   "permissions": [
     "storage",
     "unlimitedStorage"

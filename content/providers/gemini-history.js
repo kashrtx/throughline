@@ -207,26 +207,25 @@
     form.append('at', tok.at);
 
     // A request that never settles would leave the fetch flagged as in-flight for
-    // the rest of the session, so give every page a hard ceiling.
-    const abort = new AbortController();
-    const bell = setTimeout(() => abort.abort(), 15000);
+    // the rest of the session, so every page has a hard ceiling.
     let res;
     try {
-      res = await fetch(url.toString(), {
-        method: 'POST',
-        credentials: 'include',
-        headers: {
-          ...((seen && seen.headers) || {}),
-          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-          'x-same-domain': '1'
+      res = await TL.common.fetchWithTimeout(
+        url.toString(),
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            ...((seen && seen.headers) || {}),
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'x-same-domain': '1'
+          },
+          body: form.toString()
         },
-        body: form.toString(),
-        signal: abort.signal
-      });
+        15000
+      );
     } catch (err) {
-      throw new Error(abort.signal.aborted ? 'history request timed out' : (err && err.message) || 'network error');
-    } finally {
-      clearTimeout(bell);
+      throw new Error(/timed out/.test(err.message) ? 'history request timed out' : err.message);
     }
     if (!res.ok) throw new Error('history request failed: HTTP ' + res.status);
     const text = await res.text();

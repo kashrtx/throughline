@@ -53,6 +53,8 @@ itself, and you can carry a chat from one site to another without losing a line.
 The same steps work in Chrome, Edge, and any other Chromium browser at their
 own `extensions` page, and in Mises on Android and Orion on iPhone.
 
+For Firefox, use the `firefox` branch and see [FIREFOX.md](FIREFOX.md).
+
 ---
 
 ## The three sites

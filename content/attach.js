@@ -9,6 +9,8 @@
  */
 (() => {
   const TL = (window.__throughline ||= {});
+  // Firefox's own promise-based API when it's there, Chrome's otherwise.
+  const EXT = globalThis.browser || globalThis.chrome;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -180,7 +182,7 @@
 
   async function loadPreferred() {
     try {
-      const got = await chrome.storage.local.get(routeKey());
+      const got = await EXT.storage.local.get(routeKey());
       const name = got[routeKey()];
       if (name && ROUTES[name]) preferred = name;
     } catch (_) {
@@ -210,7 +212,7 @@
       if (name && name !== preferred) {
         preferred = name;
         try {
-          await chrome.storage.local.set({ [routeKey()]: name });
+          await EXT.storage.local.set({ [routeKey()]: name });
         } catch (_) {
           /* not important enough to fail over */
         }
