@@ -14,7 +14,7 @@ What's different here:
 - If Firefox hasn't given Throughline access to the chat sites yet, the panel
   tells you and asks for it with one button.
 
-To build the package, run `sh tools/build-firefox.sh` from the repo. It makes
+To build the package, run `tools/build-firefox.sh` from the repo. It makes
 `throughline-<version>-firefox.zip` with `manifest.json` at the top level of the
 zip, which is how Firefox wants it.
 
