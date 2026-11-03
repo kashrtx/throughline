@@ -662,7 +662,8 @@
       site,
       fromStart: picked.fromStart,
       trimmedCount: shaped.filter((t) => t.trimmed).length,
-      notes: (settings.notes || '').trim(),
+      // This chat's own notes first, then the ones meant for every chat.
+      notes: [(rec.notes || '').trim(), (settings.notes || '').trim()].filter(Boolean).join('\n\n'),
       carriedCount: carried.length,
       carriedFrom: rec.carry ? { title: rec.carry.title, site: siteLabel(rec.carry.provider) } : null,
       names: settings.nameIndex === false ? '' : nameIndex(all),

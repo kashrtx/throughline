@@ -39,10 +39,18 @@
   const carryKey = (cid) => 'carry:' + cid;
   const INDEX = 'index';
 
-  /** The interval for one site: its own number if it has one, else the default. */
+  /**
+   * Where each site starts, from how they behave in practice: Gemini lets go of
+   * recent messages early, ChatGPT's thinking models keep a lot in view, and
+   * Claude keeps the whole chat in view but carries every file at full size.
+   */
+  const SITE_EVERY = { gemini: 13, chatgpt: 80, claude: 100 };
+
+  /** The interval for one site: its own number, else its suggested one, else the default. */
   function everyFor(settings, site) {
     const own = settings && settings.everyBy && Number(settings.everyBy[site]);
     if (Number.isFinite(own) && own >= 1) return Math.round(own);
+    if (SITE_EVERY[site]) return SITE_EVERY[site];
     const base = Number(settings && settings.every);
     return Number.isFinite(base) && base >= 1 ? Math.round(base) : DEFAULTS.every;
   }
@@ -151,10 +159,13 @@
   async function freshPending(cid) {
     const old = await loadChat(cid);
     const keep = old.carry && old.carried.length && Date.now() - (old.carry.at || 0) < 6 * 3600 * 1000;
+    const notes = (old.notes || '').trim() && Date.now() - (old.seen || 0) < 6 * 3600 * 1000 ? old.notes : '';
     await EXT.storage.local.remove([key(cid), historyKey(cid)]);
     if (!keep) await dropCarry(cid);
     const rec = await loadChat(cid);
     if (keep) rec.carry = old.carry;
+    // Notes written for a chat you are about to start are kept the same way.
+    if (notes) rec.notes = notes;
     return rec;
   }
 
@@ -162,7 +173,7 @@
   async function rename(fromCid, toCid) {
     const from = await loadChat(fromCid);
     const linked = from.carry && from.carried.length;
-    if (!from.order.length && !linked && typeof from.anchoredTotal !== 'number') return null;
+    if (!from.order.length && !linked && !from.notes && typeof from.anchoredTotal !== 'number') return null;
     const to = await loadChat(toCid);
     const merged = mergeInto(to, from.order.map((id) => ({ id, user: from.turns[id].u, model: from.turns[id].m, fp: from.turns[id].f })));
     merged.anchoredAt = Math.max(merged.anchoredAt, from.anchoredAt);
@@ -170,6 +181,7 @@
     // belong to it just the same.
     if (typeof from.anchoredTotal === 'number' && typeof merged.anchoredTotal !== 'number') merged.anchoredTotal = from.anchoredTotal;
     merged.anchoredOn = Math.max(merged.anchoredOn || 0, from.anchoredOn || 0);
+    if (from.notes && !merged.notes) merged.notes = from.notes;
     if (from.carry && from.carried.length && !merged.carried.length) {
       merged.carry = from.carry;
       merged.carried = from.carried;
@@ -332,6 +344,7 @@
 
   TL.store = {
     DEFAULTS,
+    SITE_EVERY,
     everyFor,
     listChats,
     saveCarry,
