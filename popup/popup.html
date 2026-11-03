@@ -8,7 +8,7 @@
   <header class="bar">
     <div class="mark" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="titles">
-      <h1>Throughline <span id="version" class="ver"></span></h1>
+      <h1>Throughline <span id="version" class="ver"></span> <span id="site" class="site" hidden></span></h1>
       <p id="scope">Reading this chat…</p>
     </div>
     <button id="power" class="switch" role="switch" aria-checked="true" aria-label="Keep the log">
@@ -36,27 +36,40 @@
 
     <section class="field">
       <span class="lbl" id="everyLabel">Attach the log every</span>
-      <div class="segments" id="every" role="radiogroup" aria-labelledby="everyLabel">
-        <button role="radio" data-value="4">4</button>
-        <button role="radio" data-value="6">6</button>
-        <button role="radio" data-value="8">8</button>
-        <button role="radio" data-value="12">12</button>
-        <button role="radio" data-value="16">16</button>
-        <input id="everyCustom" class="custom" type="number" min="1" max="200" step="1"
-               inputmode="numeric" aria-label="Exchanges between checkpoints" />
-        <span class="unit">exchanges</span>
+      <div class="stepper" role="group" aria-labelledby="everyLabel">
+        <button id="everyDown" type="button" aria-label="Fewer exchanges between checkpoints">&minus;</button>
+        <input id="everyInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="3"
+               aria-label="Exchanges between checkpoints" autocomplete="off" />
+        <button id="everyUp" type="button" aria-label="More exchanges between checkpoints">+</button>
+        <span class="unit">exchanges <span id="everyScope"></span></span>
       </div>
+      <p class="hint" id="everyOthers"></p>
     </section>
 
     <section class="field">
       <label for="notes">Standing notes</label>
-      <p class="hint">Pinned to the top of every anchor, character sheets, rules, anything the scene must not lose.</p>
+      <p class="hint">Pinned to the top of every anchor — character sheets, rules, anything the scene must not lose.</p>
       <textarea id="notes" rows="4" placeholder="Kaito is left-handed and never uses honorifics. The city is always raining. Never break the third-person past tense."></textarea>
     </section>
 
     <section class="actions">
       <button id="anchor" class="primary">Attach now</button>
       <button id="save" class="ghost">Save a copy</button>
+    </section>
+
+    <section class="carry" id="carryBox">
+      <p class="eyebrow">Continue from another chat</p>
+      <div id="carryLinked" class="linked" hidden>
+        <p><span id="carryText"></span></p>
+        <button id="carryDrop" class="link">Unlink</button>
+      </div>
+      <div id="carryPick">
+        <p class="hint">Bring a roleplay across, from this site or another. Its whole log goes on your next message and stays at the top of every checkpoint after.</p>
+        <div class="carry-row">
+          <select id="carryFrom" aria-label="Chat to continue from"></select>
+          <button id="carryGo" class="ghost small">Bring it here</button>
+        </div>
+      </div>
     </section>
 
     <section class="extras">
@@ -66,7 +79,11 @@
         <div class="options">
           <label class="check">
             <input type="checkbox" id="trimOlder" />
-            <span>Shorten the middle if the log gets too big to send<em>Off by default. Nothing is ever shortened, so the earliest details stay word for word. Only switch this on if Gemini starts refusing the file, the opening and recent exchanges are still kept whole.</em></span>
+            <span>Shorten the middle if the log gets too big to send<em>Off by default. Nothing is ever shortened, so the earliest details stay word for word. Only switch this on if the site starts refusing the file — the opening and recent exchanges are still kept whole.</em></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="nameIndex" />
+            <span>List recurring names at the top of each file<em>Characters and places with the exchange where each first appears, so the model knows where to look back. A few lines, worth it for long roleplays.</em></span>
           </label>
           <label class="check">
             <input type="checkbox" id="showPill" />
@@ -74,7 +91,7 @@
           </label>
           <label class="check">
             <input type="checkbox" id="debug" />
-            <span>Report to the browser console<em>Filter the console for "Throughline" to watch it load the chat, count exchanges, and attach, with timings.</em></span>
+            <span>Report to the browser console<em>Filter the console for "Throughline" to watch it load the chat, count exchanges, and attach — with timings.</em></span>
           </label>
           <label class="check inline">
             <span>Power use</span>
@@ -103,8 +120,6 @@
       </details>
     </section>
   </main>
-
-  <p id="update" class="update" hidden></p>
 
   <footer id="status" role="status"></footer>
 

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Throughline \u2014 memory keeper for Gemini",
-  "version": "2.2.0",
-  "description": "Logs your Gemini chat turn by turn and quietly re-attaches it as a file, so long conversations stop losing the thread.",
+  "name": "Throughline — memory keeper for Gemini, ChatGPT & Claude",
+  "version": "3.0.0",
+  "description": "Logs your chat turn by turn on Gemini, ChatGPT and Claude and quietly re-attaches it as a file, so long conversations stop losing the thread.",
   "author": "Kaushal Bhingaradia",
   "permissions": [
     "storage",
@@ -10,7 +10,9 @@
   ],
   "host_permissions": [
     "https://gemini.google.com/*",
-    "https://api.github.com/*"
+    "https://chatgpt.com/*",
+    "https://chat.openai.com/*",
+    "https://claude.ai/*"
   ],
   "icons": {
     "16": "icons/icon-16.png",
@@ -25,15 +27,22 @@
   "content_scripts": [
     {
       "matches": [
-        "https://gemini.google.com/*"
+        "https://gemini.google.com/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://claude.ai/*"
       ],
       "run_at": "document_idle",
       "all_frames": false,
       "js": [
         "content/log.js",
         "content/markdown.js",
-        "content/dom.js",
-        "content/history.js",
+        "content/common.js",
+        "content/providers/gemini.js",
+        "content/providers/gemini-history.js",
+        "content/providers/chatgpt.js",
+        "content/providers/claude.js",
+        "content/site.js",
         "content/store.js",
         "content/anchor.js",
         "content/attach.js",
@@ -41,6 +50,5 @@
         "content/main.js"
       ]
     }
-  ],
-  "homepage_url": "https://github.com/kashrtx/throughline"
+  ]
 }

@@ -1,4 +1,4 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
 /* Throughline — the loop
@@ -8,8 +8,9 @@
  */
 (() => {
   const TL = (window.__throughline ||= {});
-  if (TL.started) return;
+  if (TL.started || !TL.site) return;
   TL.started = true;
+  const SITE = TL.site;
 
   // A logger is a convenience, never a dependency: if it isn't loaded, calls
   // become no-ops rather than exceptions.
@@ -19,12 +20,17 @@
   };
 
 
-  const PENDING = '_pending';
+  // A new chat has no address yet; its turns wait under this key until it does.
+  const PENDING = SITE.pendingKey;
+  // ChatGPT and Claude give every message its own id, which lets an edit be
+  // recognised as a branch. Gemini keeps the merge it has always used.
+  const BRANCH_AWARE = SITE.id !== 'gemini';
   const SETTLE_MS = 1400;   // quiet period before we treat a reply as finished
   const SAVE_MS = 2000;
 
   let settings = { ...TL.store.DEFAULTS };
-  let cid = null;
+  let cid = null;     // storage key for this chat
+  let rawId = null;   // the site's own id, which its history endpoint wants
   let rec = null;
   let dirty = false;
   let attaching = false;
@@ -59,6 +65,9 @@
 
   const sleep = TL.attach.sleep;
 
+  /** Exchanges between checkpoints on this site. */
+  const every = () => TL.store.everyFor(settings, SITE.id);
+
   function debounce(fn, ms) {
     let t = null;
     return (...args) => {
@@ -70,7 +79,8 @@
   /* ---------------------------------------------------------------- state */
 
   async function switchChat() {
-    const id = TL.dom.conversationId() || PENDING;
+    const raw = TL.dom.conversationId();
+    const id = raw ? SITE.storageKey(raw) : PENDING;
     if (id === cid) return;
     if (dirty && cid && rec) await persist();
 
@@ -78,19 +88,29 @@
     if (cid === PENDING && id !== PENDING) {
       const moved = await TL.store.rename(PENDING, id);
       cid = id;
+      rawId = raw;
       rec = moved || (await TL.store.loadChat(id));
       // We watched this one from its opening message, so we know we have it all.
       rec.reachedStart = true;
       dirty = true;
+      TL.log.info('new chat got its address', { id: raw, kept: rec.order.length, continuing: !!rec.carry });
     } else {
       cid = id;
-      rec = await TL.store.loadChat(id);
-      TL.log.info('chat opened', { id, kept: rec.order.length, history: (rec.history || []).length });
+      rawId = raw;
+      if (id === PENDING && !TL.dom.hasTurns()) {
+        // A blank new-chat page. Whatever an abandoned draft left behind must not
+        // leak into this one; a chat you just chose to continue from is kept.
+        rec = await TL.store.freshPending(id);
+      } else {
+        rec = await TL.store.loadChat(id);
+      }
+      TL.log.info('chat opened', { site: SITE.id, id: raw || 'new chat', kept: rec.order.length, history: (rec.history || []).length });
       // An empty chat we're seeing from scratch also starts at the beginning.
-      if (!rec.order.length && !document.querySelectorAll(TL.dom.SEL.turn).length) {
+      if (!rec.order.length && !TL.dom.hasTurns()) {
         rec.reachedStart = true;
       }
     }
+    rec.provider = SITE.id;
     rec.title = TL.dom.chatTitle();
     statsStale = true;
     historyTries = 0;
@@ -149,7 +169,7 @@
     TL.pill.update({
       logged,
       since,
-      every: settings.every,
+      every: every(),
       enabled: settings.enabled,
       visible: settings.showPill
     });
@@ -162,7 +182,7 @@
     const seen = TL.dom.readTurns(TL.store.fingerprints(rec));
     if (!seen.length) return;
     const before = counts().logged;
-    const merged = TL.store.mergeInto(rec, seen);
+    const merged = TL.store.mergeInto(rec, seen, { branchAware: BRANCH_AWARE });
     const changed = merged.changed;
     delete merged.changed;
     merged.title = TL.dom.chatTitle();
@@ -171,7 +191,7 @@
     // store cannot, which is why it drifted.
     merged.page = seen.map((t) => {
       const stored = merged.turns[t.id] || {};
-      return { u: stored.u || '', m: stored.m || '' };
+      return { id: t.id, u: stored.u || '', m: stored.m || '' };
     });
     rec = merged;
     statsStale = true;
@@ -182,42 +202,6 @@
       TL.attach.forgetPlaced();
       lastAttemptAt = 0;
       failedAttempts = 0;
-
-      if (rec.placedAt != null) {
-        // Three different things empty the composer and they need opposite
-        // answers. Whether the conversation moved on is the reliable tell, since
-        // it does not depend on recognising a file chip.
-        const cov = TL.anchor.coverage(rec);
-        const ourFileInChat = cov.lastAnchorIndex >= 0 && cov.lastAnchorIndex + 1 >= rec.placedAt;
-        const chatMovedOn = cov.total > rec.placedAt;
-
-        if (ourFileInChat) {
-          rec.anchoredTotal = cov.lastAnchorIndex + 1;
-          rec.removedAt = null;
-          TL.log.info('checkpoint sent with your message', { atExchange: cov.lastAnchorIndex + 1 });
-        } else if (chatMovedOn) {
-          // A message went out but our file is not visible in the chat. Rather
-          // than assume it made it, leave the count alone so another goes soon.
-          rec.removedAt = null;
-          TL.log.warn('could not confirm the checkpoint went out, will send another shortly');
-        } else {
-          // Still on the same exchange, so you took it off. Do not push another one
-          // straight away: that would fight you while you go back and edit. Wait
-          // until the conversation moves on, then put it back.
-          rec.removedAt = cov.total;
-          TL.log.warn('checkpoint removed before sending, will re-attach when you continue', {
-            atExchange: cov.total
-          });
-          TL.pill.say(
-            "<b>Log removed, so it has not gone out.</b> It will come back on your next " +
-            'message, or click the pill to add it now.',
-            { ms: 8000 }
-          );
-        }
-        rec.placedAt = null;
-        rec.placedName = '';
-        dirty = true;
-      }
     }
     if (changed) {
       dirty = true;
@@ -253,21 +237,25 @@
   const HISTORY_RETRIES = 4;
 
   /**
-   * Ask Gemini for the conversation from its first message.
+   * Ask the site for the conversation from its first message.
    *
    * This is what makes a chat you joined late still come out whole, so it runs
    * as soon as we see a chat and again before every anchor.
    */
-  async function syncHistory({ force = false, report } = {}) {
-    if (historyBusy || !rec || !cid || cid === PENDING) return { ok: false, reason: 'not ready' };
-    const fresh = rec.historyAt && Date.now() - rec.historyAt < HISTORY_TTL;
+  async function syncHistory({ force = false, report, ttl } = {}) {
+    if (historyBusy || !rec || !cid || cid === PENDING || !rawId) return { ok: false, reason: 'not ready' };
+    const fresh = rec.historyAt && Date.now() - rec.historyAt < (ttl || HISTORY_TTL);
     if (fresh && !force) return { ok: true, cached: true, count: (rec.history || []).length };
 
     historyBusy = true;
     try {
       TL.log.start('history');
-      const got = await TL.history.fetchAll(cid, report);
+      // The chat may have changed while we waited; only the one asked about counts.
+      const asked = cid;
+      const got = await TL.history.fetchAll(rawId, report);
+      if (asked !== cid) return { ok: false, reason: 'chat changed' };
       if (got.ok && Array.isArray(got.turns) && got.turns.length) {
+        if (got.title && (!rec.title || rec.title === 'Untitled chat')) rec.title = got.title;
         historyTries = 0;
         rec.historyError = '';
         TL.log.done('history',
@@ -316,16 +304,8 @@
     const wait = failedAttempts ? Math.min(60000 * failedAttempts, 300000) : 45000;
     if (Date.now() - lastAttemptAt < wait) return;
 
-    const { since, logged, everAnchored, total } = counts();
-    if (!logged || since < settings.every) return;
-
-    // A log was taken back off. Hold until the conversation actually moves on, so
-    // editing an earlier message is not interrupted by a file reappearing.
-    if (rec.removedAt != null) {
-      if (total <= rec.removedAt) return;
-      rec.removedAt = null;
-      TL.log.info('conversation moved on, putting the checkpoint back');
-    }
+    const { since, logged, everAnchored } = counts();
+    if (!logged || since < every()) return;
     lastAttemptAt = Date.now();
 
     // When a chat has never been anchored, `since` is its whole length — so a
@@ -333,7 +313,7 @@
     // first look and gets its log straight away, with no special case needed.
     const cov = TL.anchor.coverage(rec);
     TL.log.info(
-      `checkpoint due — ${since} exchanges since the last one (every ${settings.every})`,
+      `checkpoint due — ${since} exchanges since the last one (every ${every()})`,
       { total: cov.total, checkpointsFound: cov.anchors, atExchanges: cov.anchorsAt, basis: cov.basis }
     );
     await placeAnchor({ automatic: true, reason: everAnchored ? 'due' : 'first' });
@@ -350,11 +330,12 @@
           rec.anchoredOn = onDisk.anchoredOn;
           rec.anchoredTotal = onDisk.anchoredTotal;
           statsStale = true;
-          if (counts().since < settings.every) return { ok: false, reason: 'another tab just anchored' };
+          if (counts().since < every()) return { ok: false, reason: 'another tab just anchored' };
         }
       }
-      // Top up from the server first; a stale anchor is a forgetful anchor.
-      await syncHistory({});
+      // Top up from the server first; a stale anchor is a forgetful anchor. A
+      // short window, so a reply regenerated a moment ago goes out as it is now.
+      await syncHistory({ ttl: 6000 });
       const built = TL.anchor.toFile(rec, settings, rec.title);
       if (!built.count) return { ok: false, reason: 'nothing logged yet' };
 
@@ -366,12 +347,9 @@
       if (result.ok) {
         failedAttempts = 0;
         rec.anchoredAt = counts().logged;
-        // Attaching is not sending. Until the file actually reaches the chat this
-        // is only pending: if you take it back off to go and edit an earlier
-        // message, the context never went out and the count must not pretend it
-        // did. Confirmed below, once the composer empties.
-        rec.placedAt = built.count;
-        rec.placedName = built.name;
+        // What the file covers of this chat, which is what the next anchor is
+        // measured against. A carried-over transcript is not part of the count.
+        rec.anchoredTotal = built.own;
         rec.anchoredOn = Date.now();
         statsStale = true;
         dirty = true;
@@ -383,7 +361,11 @@
         if (result.how === 'already there') {
           TL.pill.say('<b>An anchor is already on your next message.</b> Type as normal and send.');
         } else TL.pill.say(
-          reason === 'first'
+          reason === 'carry'
+            ? `<b>Earlier chat attached.</b> All ${built.count} exchanges from ` +
+              `${escapeHtml((rec.carry && rec.carry.title) || 'the other chat')} are on your next message — ` +
+              `type as normal and send, and ${SITE.label} picks up where it left off.`
+            : reason === 'first'
             ? `<b>Memory anchor attached.</b> This chat had no log yet, so all ${built.count} ` +
               `exchanges are on your next message — type as normal and send.`
             : `<b>Memory anchor attached.</b> ${built.count} exchanges are on your next message — ` +
@@ -401,6 +383,52 @@
     } finally {
       attaching = false;
     }
+  }
+
+  function escapeHtml(t) {
+    return String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  }
+
+  /**
+   * Continue another chat here, on this site or any other.
+   *
+   * The other chat's whole record is copied into this one and attached at once,
+   * so the first message here carries the story so far. It also rides along at
+   * the top of every checkpoint this chat sends later, numbered as the opening
+   * exchanges, so nothing from before the move can fall out of view.
+   */
+  async function carryFrom(fromKey) {
+    if (!rec) return { ok: false, reason: 'not ready' };
+    if (!fromKey || fromKey === cid) return { ok: false, reason: 'pick a different chat' };
+    const src = await TL.store.loadChat(fromKey);
+    // Its own earlier chat comes too, so a chain of moves keeps the whole story.
+    const own = TL.anchor.source(src).turns.map((t) => ({ u: t.u || '', m: t.m || '' }));
+    const turns = (src.carried || []).map((t) => ({ u: t.u || '', m: t.m || '' })).concat(own);
+    if (!turns.length) return { ok: false, reason: 'that chat has nothing logged' };
+    rec.carry = {
+      from: fromKey,
+      provider: src.provider || 'gemini',
+      title: src.title || 'Untitled chat',
+      count: turns.length,
+      at: Date.now()
+    };
+    rec.carried = turns;
+    await TL.store.saveCarry(cid, turns);
+    statsStale = true;
+    dirty = true;
+    await persist();
+    TL.log.info('continuing from another chat', { from: fromKey, site: rec.carry.provider, exchanges: turns.length });
+    return placeAnchor({ automatic: false, reason: 'carry' });
+  }
+
+  async function dropCarry() {
+    if (!rec) return { ok: false };
+    rec.carry = null;
+    rec.carried = [];
+    if (cid) await TL.store.dropCarry(cid);
+    dirty = true;
+    await persist();
+    return { ok: true };
   }
 
   /* --------------------------------------------------------------- backfill */
@@ -441,7 +469,7 @@
   /**
    * Watch the whole document, not just the chat container.
    *
-   * Gemini replaces the scroll container when you switch chats, and an observer
+   * Sites replace the scroll container when you switch chats, and an observer
    * pointed at the old one silently stops reporting — which looks exactly like
    * the extension having died. Watching the document costs a few more callbacks,
    * but the work behind them is debounced and fingerprinted, so it's cheap.
@@ -525,7 +553,12 @@
           const picked = cov;
           reply({
             ok: true,
-            onGemini: true,
+            onGemini: SITE.id === 'gemini',
+            site: SITE.id,
+            siteLabel: SITE.label,
+            key: cid,
+            every: every(),
+            carry: rec && rec.carry ? { ...rec.carry } : null,
             willSend: picked.turns.length,
             fromStart: picked.fromStart,
             origin: picked.origin,
@@ -533,7 +566,6 @@
             historyBusy,
             everAnchored: cov.everAnchored,
             basis: cov.basis,
-            inherited: !!cov.inherited,
             checkpoint: cov.checkpoint || 1,
             version: buildVersion(),
             hasChat: !!(rec && rec.order.length) || !!TL.dom.conversationId(),
@@ -552,8 +584,9 @@
           break;
         }
         case 'save': {
-          if (!rec || !rec.order.length) { reply({ ok: false, reason: 'nothing logged yet' }); break; }
+          if (!rec) { reply({ ok: false, reason: 'nothing logged yet' }); break; }
           const built = TL.anchor.toFile(rec, settings, rec.title);
+          if (!built.count) { reply({ ok: false, reason: 'nothing logged yet' }); break; }
           TL.attach.download(built.text, built.name, built.file.type);
           reply({ ok: true, name: built.name, count: built.count });
           break;
@@ -567,6 +600,14 @@
           }
           const out = await backfill();
           reply({ ...out, how: 'page', serverReason: viaServer.reason });
+          break;
+        }
+        case 'carryFrom': {
+          reply(await carryFrom(msg.from));
+          break;
+        }
+        case 'dropCarry': {
+          reply(await dropCarry());
           break;
         }
         case 'forget': {
@@ -608,8 +649,8 @@
   (async function start() {
     settings = await TL.store.getSettings();
     TL.log.setEnabled(settings.debug !== false);
-    TL.log.info(`v${buildVersion()} watching this tab`, {
-      every: settings.every,
+    TL.log.info(`v${buildVersion()} watching this ${SITE.label} tab`, {
+      every: every(),
       layout: settings.logFormat,
       batterySaver: saving(),
       checkEvery: pollDelay() + 'ms'

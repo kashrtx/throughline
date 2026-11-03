@@ -1,11 +1,14 @@
-/* Throughline, memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
-/* Throughline, the on-page marker
+/* Throughline — the on-page marker
  *
  * A small pill so you can tell at a glance that the log is being kept, plus a
  * one-line notice when an anchor lands in the composer. Lives in a shadow root
- * so Gemini's stylesheet can't reach it and it can't reach Gemini's.
+ * so the site's stylesheet can't reach it and it can't reach the site's.
+ *
+ * It sits bottom right, and lifts itself above the composer whenever the
+ * composer reaches the bottom of the screen, so it never covers the send button.
  */
 (() => {
   const TL = (window.__throughline ||= {});
@@ -13,7 +16,7 @@
   const CSS = `
     :host { all: initial; }
     .wrap {
-      position: fixed; right: 18px; bottom: 18px; z-index: 2147483000;
+      position: fixed; right: 14px; bottom: 18px; z-index: 2147483000;
       display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
       font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       pointer-events: none;
@@ -94,6 +97,26 @@
     wrap.append(pill);
     root.append(style, wrap);
     document.documentElement.append(host);
+    window.addEventListener('resize', place, { passive: true });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', place, { passive: true });
+  }
+
+  /** Stay clear of the composer: above it when it sits at the bottom edge. */
+  function place() {
+    if (!host) return;
+    const wrap = root.querySelector('.wrap');
+    let bottom = 18;
+    try {
+      const region = TL.dom && TL.dom.composerRegion();
+      const r = region && region.getBoundingClientRect();
+      const view = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+      if (r && r.height > 0 && r.bottom > view - 90 && r.top > 80) {
+        bottom = Math.round(view - r.top + 10);
+      }
+    } catch (_) {
+      /* keep the default */
+    }
+    wrap.style.bottom = bottom + 'px';
   }
 
   function update({ logged, since, every, enabled, visible }) {
@@ -103,6 +126,7 @@
     }
     mount();
     host.style.display = '';
+    place();
     pill.classList.toggle('paused', !enabled);
     if (!enabled) {
       label.textContent = 'Throughline paused';
@@ -129,6 +153,7 @@
     toast.className = 'toast' + (warn ? ' warn' : '');
     toast.innerHTML = html;
     wrap.prepend(toast);
+    place();
     setTimeout(() => toast.remove(), ms);
   }
 

@@ -1,13 +1,14 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
-/* Throughline — reading the Gemini page
+/* Provider: Gemini — reading the page
  *
  * Every Gemini-specific selector lives in SEL below. If Google reshuffles the
  * DOM, this is the only block you need to edit.
  */
 (() => {
   const TL = (window.__throughline ||= {});
+  const C = TL.common;
 
   const SEL = {
     // One per user+model exchange. Carries a stable id we use as the turn key.
@@ -75,35 +76,9 @@
     stopButton: 'button[aria-label*="Stop" i], .stop-icon, button[aria-label*="Cancel" i]'
   };
 
-  // How an anchor attachment is written into the log. Both the page reader and
-  // the history reader use it, and the spacing check looks for it.
-  const ANCHOR_LABEL = 'memory anchor';
-
-  /**
-   * A cheap hash that samples across the whole turn.
-   *
-   * Hashing only the tail wasn't enough: a reply's last characters are footer
-   * chrome, so an edit inside the prose changed nothing we looked at. This reads
-   * about 120 characters spread over the text plus the very end, where a
-   * streaming reply grows.
-   */
-  function textHash(t) {
-    if (!t) return 0;
-    const n = t.length;
-    let h = n;
-    const step = Math.max(1, Math.floor(n / 96));
-    for (let i = 0; i < n; i += step) h = (h * 31 + t.charCodeAt(i)) | 0;
-    for (let i = Math.max(0, n - 24); i < n; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
-    return h;
-  }
-
-  const first = (root, list) => {
-    for (const s of list) {
-      const found = root.querySelector(s);
-      if (found) return found;
-    }
-    return null;
-  };
+  const ANCHOR_LABEL = C.ANCHOR_LABEL;
+  const textHash = C.textHash;
+  const first = C.first;
 
   /** @param {string} [pathname] defaults to the current URL; passed in for tests */
   function conversationId(pathname) {
@@ -161,17 +136,7 @@
     return clone;
   }
 
-  /**
-   * Gemini labels each turn for screen readers, and those labels sit in the
-   * markup as real text. Belt and braces: remove the elements, then shave off
-   * any label that still made it to the front of the string.
-   */
-  function stripSpokenLabel(text) {
-    return text
-      .replace(/^\s*(?:you\s+said|you\s+asked|your\s+message|prompt)\s*[:.]?\s*\n+/i, '')
-      .replace(/^\s*(?:gemini\s+said|gemini\s+response|model\s+response)\s*[:.]?\s*\n+/i, '')
-      .trim();
-  }
+  const stripSpokenLabel = C.stripSpokenLabel;
 
   function readUser(userEl) {
     const body = first(userEl, SEL.userBody) || userEl;
@@ -345,20 +310,49 @@
     return [...names];
   }
 
-  TL.dom = {
-    SEL,
-    conversationId,
-    chatTitle,
-    scroller,
-    isStreaming,
-    readTurns,
-    stripSpokenLabel,
-    ANCHOR_LABEL,
-    dropTargets,
-    composer,
-    composerRegion,
-    pendingAttachments,
-    attachmentCount,
-    attachedFileNames
+  /** Inputs worth handing a file to, best first. */
+  function fileInputs() {
+    const region = composerRegion();
+    return Array.from(document.querySelectorAll('input[type="file"]'))
+      .map((input) => {
+        const accept = (input.getAttribute('accept') || '').toLowerCase();
+        let score = 0;
+        if (region && region.contains(input)) score += 5;
+        if (!accept) score += 2;
+        else if (/text|plain|\.txt|\*/.test(accept)) score += 3;
+        if (input.multiple) score += 1;
+        return { input, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .map((x) => x.input);
+  }
+
+  (TL.providers ||= {}).gemini = {
+    id: 'gemini',
+    label: 'Gemini',
+    hosts: ['gemini.google.com'],
+    // Gemini records predate the other providers, so their keys stay bare and
+    // nobody's existing logs move.
+    storageKey: (raw) => raw,
+    pendingKey: '_pending',
+    uploadMenu: 'button[aria-label*="Upload" i], button[aria-label*="add files" i], simplified-input-menu button',
+    dom: {
+      SEL,
+      conversationId,
+      chatTitle,
+      scroller,
+      isStreaming,
+      hasTurns: () => !!document.querySelector(SEL.turn),
+      readTurns,
+      stripSpokenLabel,
+      ANCHOR_LABEL,
+      dropTargets,
+      composer,
+      composerRegion,
+      fileInputs,
+      pendingAttachments,
+      attachmentCount,
+      attachedFileNames
+    }
   };
 })();

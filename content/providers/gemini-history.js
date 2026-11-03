@@ -1,8 +1,8 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
 
-/* Fetching the conversation from Gemini's own history endpoint.
+/* Provider: Gemini — fetching the conversation from Gemini's own history endpoint.
  *
  * Reading the page can only ever show what the page has loaded, which is why a
  * chat you joined late starts halfway through. Gemini's web app fills its own
@@ -105,10 +105,7 @@
     const turn = { id: askId || renderId || answerId, u: user, m: model, files };
     // Note our own file plainly so the log reads well and the spacing check
     // can find it without depending on the exact filename.
-    if (files.length) {
-      const listed = files.map((f) => (/throughline-/i.test(f) ? 'memory anchor' : f)).join(', ');
-      turn.u = (turn.u ? turn.u + '\n\n' : '') + `[attached: ${listed}]`;
-    }
+    if (files.length) turn.u = TL.common.withAttachments(turn.u, files);
     return turn;
   }
 
@@ -232,5 +229,6 @@
     }
   }
 
-  TL.history = { fetchAll, readPayload, tokens, usable, at, toTurn, frames, chatKey, findFrame };
+  const api = { fetchAll, readPayload, tokens, usable, at, toTurn, frames, chatKey, findFrame };
+  if (TL.providers && TL.providers.gemini) TL.providers.gemini.history = api;
 })();

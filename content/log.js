@@ -1,4 +1,4 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
 

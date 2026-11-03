@@ -1,8 +1,8 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
 /* Throughline — HTML to Markdown
- * Turns a Gemini message body into readable Markdown so the anchor file is
+ * Turns a message body into readable Markdown so the anchor file is
  * plain text a model can re-read without tripping over markup.
  */
 (() => {
@@ -150,6 +150,22 @@
       case 'P': {
         const inner = children(el).trim();
         return inner ? '\n' + inner + '\n\n' : '';
+      }
+      case 'SPAN': {
+        // ChatGPT's newer renderer styles inline text with data attributes
+        // rather than <em>/<strong>, so the emphasis lives on the span itself.
+        const d = el.dataset || {};
+        const italic = d.dFontStyle === 'italic';
+        const bold = d.dDefaultStrong !== undefined || /^(bold|semibold|extrabold)$/.test(d.dWeight || '');
+        if (!italic && !bold) return children(el);
+        const marks = (bold ? '**' : '') + (italic ? '*' : '');
+        const inner = children(el);
+        const trimmed = inner.trim();
+        if (!trimmed) return inner;
+        // Keep surrounding spaces outside the markers so Markdown still parses.
+        const lead = inner.match(/^\s*/)[0];
+        const tail = inner.match(/\s*$/)[0];
+        return lead + marks + trimmed + marks.split('').reverse().join('') + tail;
       }
       default: {
         const inner = children(el);

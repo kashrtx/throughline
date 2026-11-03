@@ -1,11 +1,13 @@
-/* Throughline, memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
-/* Throughline, popup */
+/* Throughline — popup */
 
 const DEFAULTS = {
   enabled: true,
   every: 8,
+  everyBy: {},
+  nameIndex: true,
   extension: 'txt',
   logFormat: 'tagged',
   showPill: true,
@@ -30,8 +32,20 @@ const ui = {
   verdict: el('verdict'),
   logged: el('logged'),
   chars: el('chars'),
-  every: el('every'),
-  everyCustom: el('everyCustom'),
+  site: el('site'),
+  everyDown: el('everyDown'),
+  everyUp: el('everyUp'),
+  everyInput: el('everyInput'),
+  everyScope: el('everyScope'),
+  everyOthers: el('everyOthers'),
+  carryBox: el('carryBox'),
+  carryLinked: el('carryLinked'),
+  carryText: el('carryText'),
+  carryDrop: el('carryDrop'),
+  carryPick: el('carryPick'),
+  carryFrom: el('carryFrom'),
+  carryGo: el('carryGo'),
+  nameIndex: el('nameIndex'),
   notes: el('notes'),
   anchor: el('anchor'),
   save: el('save'),
@@ -47,7 +61,23 @@ const ui = {
   status: el('status')
 };
 
+const SITES = [
+  { id: 'gemini', label: 'Gemini', prefix: 'https://gemini.google.com/' },
+  { id: 'chatgpt', label: 'ChatGPT', prefix: 'https://chatgpt.com/' },
+  { id: 'chatgpt', label: 'ChatGPT', prefix: 'https://chat.openai.com/' },
+  { id: 'claude', label: 'Claude', prefix: 'https://claude.ai/' }
+];
+const LABEL = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' };
+
+/** Same rule as the page: a site's own number, else the shared default. */
+function everyFor(site) {
+  const own = settings.everyBy && Number(settings.everyBy[site]);
+  if (Number.isFinite(own) && own >= 1) return Math.round(own);
+  return Math.round(Number(settings.every) || DEFAULTS.every);
+}
+
 let settings = { ...DEFAULTS };
+let tabSite = null; // which supported site the active tab is on
 let tabId = null;
 let live = false;
 
@@ -129,7 +159,7 @@ function renderFidelity() {
     } else if (state.historyError) {
       note.innerHTML =
         `<b>Couldn't reach the start.</b> ${state.willSend} exchanges ready. ` +
-        `Retrying, or click “Load the full history” below.`;
+        `Retrying — or click “Load the full history” below.`;
     } else {
       note.innerHTML =
         `<b>Doesn't reach the start yet.</b> ${state.willSend} exchanges ready. ` +
@@ -142,14 +172,14 @@ function renderFidelity() {
   if (!settings.trimOlder) {
     note.className = 'fidelity';
     note.innerHTML =
-      `<b>Complete from message one</b>. ${state.willSend} exchanges, every one in full. ` +
+      `<b>Complete from message one</b> — ${state.willSend} exchanges, every one in full. ` +
       `Next file is checkpoint ${state.checkpoint || 1}, about ${kb} KB.`;
     if (state.chars > 1200000) {
       note.className = 'fidelity loud';
       note.innerHTML =
-        `<b>Complete log, now about ${kb} KB.</b> Still going out in full. This is a very long ` +
+        `<b>Complete log — now about ${kb} KB.</b> Still going out in full. This is a very long ` +
         `chat; raising the interval to 12 sends it less often. There's a fallback under More if ` +
-        `Gemini starts refusing it.`;
+        `${LABEL[tabSite] || 'the site'} starts refusing it.`;
     }
   } else {
     note.className = 'fidelity loud';
@@ -166,28 +196,26 @@ function setStatus(text, tone = '') {
 
 let state = { logged: 0, since: 0, chars: 0, title: '', hasChat: false,
               willSend: 0, fromStart: false, origin: 'live', historyError: '', historyBusy: false,
-              everAnchored: false, basis: 'never', inherited: false, checkpoint: 1 };
+              everAnchored: false, basis: 'never', checkpoint: 1 };
 
 function render() {
   ui.power.setAttribute('aria-checked', String(settings.enabled));
   ui.body.classList.toggle('off', !settings.enabled);
 
-  drawMeter(state.since, settings.every);
+  const every = everyFor(tabSite || 'gemini');
+  drawMeter(state.since, every);
   ui.tally.textContent = state.everAnchored
-    ? `${state.since} of ${settings.every}`
+    ? `${state.since} of ${every}`
     : `${state.since} unlogged`;
-  ui.tally.title = state.everAnchored
-    ? `${state.since} exchanges since checkpoint ${Math.max(1, (state.checkpoint || 1) - 1)}`
-    : 'No checkpoint has been sent in this chat yet';
 
-  const ready = state.since >= settings.every;
+  const ready = state.since >= every;
   ui.verdict.textContent = !live
     ? ''
     : !state.everAnchored && state.willSend
-      ? (state.inherited ? 'branched chat, sending a fresh log' : 'no log in this chat yet, adding one')
+      ? '— no log in this chat yet, adding one'
       : ready
-        ? 'attaching on your next reply'
-        : `${settings.every - state.since} to go`;
+        ? '— attaching on your next reply'
+        : `— ${every - state.since} to go`;
   ui.verdict.classList.toggle('ready', ready);
   ui.meterCard.classList.toggle('full', ready && live);
 
@@ -195,25 +223,19 @@ function render() {
   ui.chars.textContent = compact(state.chars);
   renderFidelity();
 
-  const presets = [...ui.every.querySelectorAll('button')].map((b) => Number(b.dataset.value));
-  const isPreset = presets.includes(settings.every);
-  ui.every.querySelectorAll('button').forEach((b) => {
-    b.setAttribute('aria-checked', String(Number(b.dataset.value) === settings.every));
-  });
-  // The field shows the current number whether or not it came from a preset, so
-  // there is never any doubt about what is actually set.
-  if (document.activeElement !== ui.everyCustom) ui.everyCustom.value = String(settings.every);
-  ui.everyCustom.classList.toggle('active', !isPreset);
+  renderEvery(every);
+  renderCarry();
 
   if (document.activeElement !== ui.notes) ui.notes.value = settings.notes || '';
   ui.trimOlder.checked = !!settings.trimOlder;
   ui.showPill.checked = !!settings.showPill;
+  ui.nameIndex.checked = settings.nameIndex !== false;
   ui.extension.value = settings.extension;
   ui.logFormat.value = settings.logFormat || 'tagged';
   ui.debug.checked = settings.debug !== false;
   ui.efficient.value = settings.efficient || 'auto';
 
-  const usable = live && state.logged > 0;
+  const usable = live && (state.logged > 0 || !!state.carry);
   ui.anchor.disabled = !usable;
   ui.save.disabled = !usable;
   ui.backfill.disabled = !live;
@@ -230,12 +252,12 @@ async function refresh() {
     live = false;
     render();
     if (tabId != null) {
-      // We're on Gemini but nothing answered, the tab predates the install.
+      // We're on a supported site but nothing answered — the tab predates the install.
       ui.scope.textContent = 'Reload this tab to start';
-      setStatus('Refresh the Gemini page once and Throughline will pick it up.');
+      setStatus(`Refresh the ${LABEL[tabSite] || ''} page once and Throughline will pick it up.`);
     } else {
-      ui.scope.textContent = 'Open a Gemini chat to start';
-      setStatus('Throughline works on gemini.google.com.');
+      ui.scope.textContent = 'Open a Gemini, ChatGPT or Claude chat to start';
+      setStatus('Throughline works on gemini.google.com, chatgpt.com and claude.ai.');
     }
     return;
   }
@@ -253,14 +275,16 @@ async function refresh() {
     historyBusy: !!status.historyBusy,
     everAnchored: !!status.everAnchored,
     basis: status.basis || 'never',
-    inherited: !!status.inherited,
-    checkpoint: status.checkpoint || 1
+    checkpoint: status.checkpoint || 1,
+    carry: status.carry || null,
+    key: status.key || ''
   };
+  if (status.site && !tabSite) tabSite = status.site;
   ui.scope.textContent = state.logged
     ? state.title
     : status.hasChat
-      ? 'Watching, send a message to begin'
-      : 'New chat, the log starts with your first reply';
+      ? 'Watching — send a message to begin'
+      : 'New chat — the log starts with your first reply';
   render();
   if (!ui.status.textContent) {
     setStatus(
@@ -278,37 +302,169 @@ ui.power.addEventListener('click', async () => {
   setStatus(settings.enabled ? 'Keeping the log.' : 'Paused. Nothing new will be recorded.');
 });
 
-ui.every.addEventListener('click', (e) => {
-  const button = e.target.closest('button[data-value]');
-  if (!button) return;
-  saveSettings({ every: Number(button.dataset.value) });
-  setStatus(`A checkpoint every ${button.dataset.value} exchanges.`);
-});
+/* --------------------------------------------------------------- interval */
 
-/** Type any number you like; 1 to 200. */
-function applyCustomEvery(announce) {
-  const n = Math.round(Number(ui.everyCustom.value));
-  if (!Number.isFinite(n) || n < 1 || n > 200) return false;
-  if (n === settings.every) return true;
-  saveSettings({ every: n });
-  if (announce) setStatus(`A checkpoint every ${n} exchanges.`);
-  return true;
+const EVERY_MIN = 1;
+const EVERY_MAX = 500;
+
+/**
+ * Any number from 1 to 500, set per site.
+ *
+ * Each site keeps its own, because they behave differently with a big file:
+ * Claude keeps every attachment in view for the rest of the chat, so it suits a
+ * longer gap than Gemini or ChatGPT. Away from a supported tab this edits the
+ * default that every site without its own number uses.
+ */
+function setEvery(n, announce = true) {
+  n = Math.max(EVERY_MIN, Math.min(EVERY_MAX, Math.round(n)));
+  if (!Number.isFinite(n)) return;
+  if (tabSite) {
+    saveSettings({ everyBy: { ...(settings.everyBy || {}), [tabSite]: n } });
+  } else {
+    saveSettings({ every: n });
+  }
+  if (announce) setStatus(`A checkpoint every ${n} exchange${n === 1 ? '' : 's'}${tabSite ? ' on ' + LABEL[tabSite] : ''}.`);
 }
 
+function renderEvery(every) {
+  if (document.activeElement !== ui.everyInput) ui.everyInput.value = String(every);
+  ui.everyDown.disabled = every <= EVERY_MIN;
+  ui.everyUp.disabled = every >= EVERY_MAX;
+  ui.everyScope.textContent = tabSite ? 'on ' + LABEL[tabSite] : 'by default';
+  const others = ['gemini', 'chatgpt', 'claude']
+    .filter((id) => id !== tabSite)
+    .map((id) => `${LABEL[id]} ${everyFor(id)}`);
+  ui.everyOthers.textContent = (tabSite ? 'Elsewhere: ' : 'Per site: ') + others.join(' · ');
+}
+
+/** Press to step by one; hold to keep going, faster the longer you hold. */
+function holdToStep(button, delta) {
+  let timer = null;
+  let ticks = 0;
+  const step = () => {
+    const cur = Number(ui.everyInput.value) || everyFor(tabSite || 'gemini');
+    const size = ticks > 20 ? 10 : ticks > 8 ? 5 : 1;
+    ui.everyInput.value = String(Math.max(EVERY_MIN, Math.min(EVERY_MAX, cur + delta * size)));
+    ticks++;
+  };
+  const stop = () => {
+    if (timer === null) return;
+    clearTimeout(timer);
+    timer = null;
+    setEvery(Number(ui.everyInput.value));
+  };
+  const go = (e) => {
+    e.preventDefault();
+    ticks = 0;
+    step();
+    const loop = () => { step(); timer = setTimeout(loop, ticks > 8 ? 60 : 120); };
+    timer = setTimeout(loop, 420);
+  };
+  button.addEventListener('pointerdown', go);
+  for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) button.addEventListener(ev, stop);
+  // Keyboard users get one step per press.
+  button.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    e.preventDefault();
+    ticks = 0;
+    step();
+    setEvery(Number(ui.everyInput.value));
+  });
+}
+holdToStep(ui.everyDown, -1);
+holdToStep(ui.everyUp, +1);
+
 let everyTimer = null;
-ui.everyCustom.addEventListener('input', () => {
+ui.everyInput.addEventListener('input', () => {
+  // Digits only; the field is text so phones show a number pad without the
+  // quirks number inputs have in some mobile browsers.
+  const digits = ui.everyInput.value.replace(/\D+/g, '').slice(0, 3);
+  if (digits !== ui.everyInput.value) ui.everyInput.value = digits;
   clearTimeout(everyTimer);
-  everyTimer = setTimeout(() => applyCustomEvery(true), 500);
+  everyTimer = setTimeout(() => { if (digits) setEvery(Number(digits)); }, 700);
 });
-ui.everyCustom.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter') return;
-  clearTimeout(everyTimer);
-  if (applyCustomEvery(true)) ui.everyCustom.blur();
+ui.everyInput.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+    e.preventDefault();
+    setEvery((Number(ui.everyInput.value) || 1) + (e.key === 'ArrowUp' ? 1 : -1));
+    ui.everyInput.value = String(everyFor(tabSite || 'gemini'));
+  } else if (e.key === 'Enter') {
+    clearTimeout(everyTimer);
+    if (ui.everyInput.value) setEvery(Number(ui.everyInput.value));
+    ui.everyInput.blur();
+  }
 });
-ui.everyCustom.addEventListener('blur', () => {
+ui.everyInput.addEventListener('blur', () => {
   clearTimeout(everyTimer);
+  const n = Number(ui.everyInput.value);
   // An empty or silly value snaps back rather than being saved.
-  if (!applyCustomEvery(false)) ui.everyCustom.value = String(settings.every);
+  if (!n || n < EVERY_MIN) ui.everyInput.value = String(everyFor(tabSite || 'gemini'));
+  else if (n !== everyFor(tabSite || 'gemini')) setEvery(n);
+});
+
+/* ------------------------------------------------------------- carry over */
+
+let chats = [];
+
+async function loadChats() {
+  const got = await chrome.storage.local.get('index');
+  chats = Object.entries(got.index || {})
+    .map(([cid, e]) => ({ cid, provider: e.p, title: e.t, count: e.n, seen: e.s }))
+    .sort((a, b) => b.seen - a.seen);
+}
+
+function renderCarry() {
+  const linked = live && state.carry;
+  ui.carryBox.hidden = !live;
+  ui.carryLinked.hidden = !linked;
+  ui.carryPick.hidden = !!linked;
+  if (linked) {
+    ui.carryText.textContent =
+      `Continuing “${state.carry.title}” from ${LABEL[state.carry.provider] || 'another chat'}, ` +
+      `${state.carry.count} earlier exchanges ride along in every checkpoint.`;
+    return;
+  }
+  const choices = chats.filter((c) => c.cid !== state.key);
+  const current = ui.carryFrom.value;
+  if (ui.carryFrom.dataset.built !== String(choices.length) + state.key) {
+    ui.carryFrom.textContent = '';
+    if (!choices.length) {
+      const o = document.createElement('option');
+      o.textContent = 'No other chats logged yet';
+      o.value = '';
+      ui.carryFrom.append(o);
+    }
+    for (const c of choices.slice(0, 40)) {
+      const o = document.createElement('option');
+      o.value = c.cid;
+      o.textContent = `${LABEL[c.provider] || c.provider} · ${c.title} · ${c.count}`;
+      ui.carryFrom.append(o);
+    }
+    ui.carryFrom.dataset.built = String(choices.length) + state.key;
+    if (current && choices.some((c) => c.cid === current)) ui.carryFrom.value = current;
+  }
+  ui.carryGo.disabled = !choices.length;
+}
+
+ui.carryGo.addEventListener('click', async () => {
+  const from = ui.carryFrom.value;
+  if (!from) return;
+  ui.carryGo.disabled = true;
+  setStatus('Bringing it over…');
+  const out = await ask('carryFrom', { from });
+  if (out && out.ok) {
+    setStatus(`Attached ${out.count} exchanges. Write your next message and send.`, 'good');
+  } else {
+    setStatus((out && out.reason) || 'Could not bring that chat over.', 'bad');
+  }
+  await loadChats();
+  await refresh();
+});
+
+ui.carryDrop.addEventListener('click', async () => {
+  await ask('dropCarry');
+  setStatus('Unlinked. Checkpoints from here only cover this chat.');
+  await refresh();
 });
 
 let notesTimer = null;
@@ -322,14 +478,15 @@ ui.notes.addEventListener('input', () => {
 
 ui.trimOlder.addEventListener('change', () => saveSettings({ trimOlder: ui.trimOlder.checked }));
 ui.showPill.addEventListener('change', () => saveSettings({ showPill: ui.showPill.checked }));
+ui.nameIndex.addEventListener('change', () => saveSettings({ nameIndex: ui.nameIndex.checked }));
 ui.efficient.addEventListener('change', () => {
   saveSettings({ efficient: ui.efficient.value });
   setStatus(
     ui.efficient.value === 'on'
-      ? 'Battery saver, checks less often.'
+      ? 'Battery saver — checks less often.'
       : ui.efficient.value === 'off'
-        ? 'Full speed, checks every few seconds.'
-        : 'Auto, battery saver on phones and tablets.'
+        ? 'Full speed — checks every few seconds.'
+        : 'Auto — battery saver on phones and tablets.'
   );
 });
 ui.debug.addEventListener('change', () => {
@@ -341,8 +498,8 @@ ui.logFormat.addEventListener('change', () => {
   saveSettings({ logFormat: ui.logFormat.value });
   setStatus(
     ui.logFormat.value === 'tagged'
-      ? 'Using the tagged layout, clearer turn boundaries for the model.'
-      : 'Using the plain layout, easier for you to read.'
+      ? 'Using the tagged layout — clearer turn boundaries for the model.'
+      : 'Using the plain layout — easier for you to read.'
   );
 });
 
@@ -393,66 +550,6 @@ ui.forget.addEventListener('click', async () => {
 
 /* -------------------------------------------------------------------- start */
 
-const REPO = 'kashrtx/throughline';
-
-/** True when b is a newer version than a. */
-function isNewer(a, b) {
-  const pa = String(a).split('.').map(Number);
-  const pb = String(b).split('.').map(Number);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] || 0;
-    const y = pb[i] || 0;
-    if (y > x) return true;
-    if (y < x) return false;
-  }
-  return false;
-}
-
-/**
- * Look for a newer release in the repo.
- *
- * An extension loaded from a folder cannot replace its own files, which is a
- * sensible rule, so this can only tell you and link you there. Checked once a day
- * and the result is remembered either way, so opening the panel does not hit the
- * network every time.
- */
-async function checkForUpdate() {
-  const box = el('update');
-  let mine = '0.0.0';
-  try {
-    mine = chrome.runtime.getManifest().version;
-  } catch (_) {
-    return;
-  }
-
-  const cached = await chrome.storage.local.get(['updateSeen', 'updateLatest']);
-  let latest = cached.updateLatest || '';
-  const fresh = cached.updateSeen && Date.now() - cached.updateSeen < 86400000;
-
-  if (!fresh) {
-    try {
-      const res = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-        headers: { Accept: 'application/vnd.github+json' }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        latest = String(data.tag_name || data.name || '').replace(/^v/i, '');
-      }
-    } catch (_) {
-      /* offline or rate limited; fall through and record the attempt */
-    }
-    await chrome.storage.local.set({ updateSeen: Date.now(), updateLatest: latest });
-  }
-
-  if (latest && isNewer(mine, latest)) {
-    box.innerHTML =
-      `<b>Version ${latest} is out</b> (you have ${mine}). Paste it over your folder, then ` +
-      `press Reload on the card. <a href="https://github.com/${REPO}/releases/latest" ` +
-      `target="_blank" rel="noreferrer">Open the release</a>`;
-    box.hidden = false;
-  }
-}
-
 function showVersion() {
   // Reading it from the loaded manifest is the only way to be sure which build
   // the browser is actually running after a reload.
@@ -467,9 +564,15 @@ function showVersion() {
 
 (async () => {
   showVersion();
-  checkForUpdate();
   const tab = await activeTab();
-  if (tab && tab.url && tab.url.startsWith('https://gemini.google.com/')) tabId = tab.id;
+  const match = tab && tab.url && SITES.find((s) => tab.url.startsWith(s.prefix));
+  if (match) {
+    tabId = tab.id;
+    tabSite = match.id;
+    ui.site.textContent = match.label;
+    ui.site.hidden = false;
+  }
+  await loadChats();
   await refresh();
   setInterval(refresh, 2000);
 })();

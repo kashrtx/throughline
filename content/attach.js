@@ -1,7 +1,7 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
-/* Throughline — putting the file into Gemini's composer
+/* Throughline — putting the file into the composer
  *
  * Three routes, tried in order of reliability. Each one is confirmed by waiting
  * for the attachment chip to name our file, so a silent failure falls through to
@@ -63,27 +63,14 @@
   }
 
   /**
-   * Order the page's file inputs by how likely each is to be the composer's.
+   * The page's file inputs, best guess first.
    *
-   * Gemini has several. Trying them blindly and waiting seconds on each is where
-   * the delay came from, so the best guess goes first and gets the real wait
-   * while the rest get a quick probe.
+   * Each site has several (photos only, camera, general files). Trying them
+   * blindly and waiting seconds on each is where delay comes from, so the site's
+   * own ranking goes first, the best gets the real wait and the rest a quick probe.
    */
   function rankedInputs() {
-    const region = TL.dom.composerRegion();
-    return Array.from(document.querySelectorAll('input[type="file"]'))
-      .map((input) => {
-        const accept = (input.getAttribute('accept') || '').toLowerCase();
-        let score = 0;
-        if (region && region.contains(input)) score += 5;
-        if (!accept) score += 2;
-        else if (/text|plain|\.txt|\*/.test(accept)) score += 3;
-        if (input.multiple) score += 1;
-        return { input, score };
-      })
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 3)
-      .map((x) => x.input);
+    return TL.dom.fileInputs().slice(0, 3);
   }
 
   async function viaFileInput(file, before) {
@@ -146,10 +133,11 @@
    * menu again. Only the menu is opened — no file dialog is triggered.
    */
   async function viaUploadMenu(file, before) {
+    // Only Gemini needs this: its file input only exists once the menu is open.
+    const menu = TL.site && TL.site.uploadMenu;
+    if (!menu) return null;
     const known = new Set(document.querySelectorAll('input[type="file"]'));
-    const opener = document.querySelector(
-      'button[aria-label*="Upload" i], button[aria-label*="add files" i], simplified-input-menu button'
-    );
+    const opener = document.querySelector(menu);
     if (!opener) return null;
     try {
       opener.click();
@@ -186,12 +174,15 @@
    * @returns {Promise<{ok: boolean, how?: string, tried?: string[]}>}
    */
   const ROUTES = { fileinput: viaFileInput, drop: viaDrop, paste: viaPaste, uploadmenu: viaUploadMenu };
-  let preferred = null; // whichever worked last time
+  let preferred = null; // whichever worked last time, remembered per site
+  // Gemini keeps the key it always had, so its learned route survives the update.
+  const routeKey = () => (TL.site && TL.site.id !== 'gemini' ? 'attachRoute:' + TL.site.id : 'attachRoute');
 
   async function loadPreferred() {
     try {
-      const got = await chrome.storage.local.get('attachRoute');
-      if (got.attachRoute && ROUTES[got.attachRoute]) preferred = got.attachRoute;
+      const got = await chrome.storage.local.get(routeKey());
+      const name = got[routeKey()];
+      if (name && ROUTES[name]) preferred = name;
     } catch (_) {
       /* nothing saved yet */
     }
@@ -219,7 +210,7 @@
       if (name && name !== preferred) {
         preferred = name;
         try {
-          await chrome.storage.local.set({ attachRoute: name });
+          await chrome.storage.local.set({ [routeKey()]: name });
         } catch (_) {
           /* not important enough to fail over */
         }

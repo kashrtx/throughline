@@ -1,4 +1,4 @@
-/* Throughline — memory keeper for Gemini
+/* Throughline — memory keeper for Gemini, ChatGPT and Claude
  * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
  */
 
@@ -107,6 +107,58 @@
   }
 
   /**
+   * The same identity with formatting taken out. The page and the server can
+   * render one reply slightly differently (a stray asterisk, a quote mark), and
+   * an exact match then fails; letters and digits alone survive that.
+   */
+  const bare = (s) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/\[attached:[^\]]*\]/g, '')
+      .replace(/[^\p{L}\p{N}]+/gu, '');
+  const looseSig = (t) => bare(t.u).slice(0, 80) + '|' + bare(t.m).slice(0, 80);
+  const userSig = (t) => {
+    const u = bare(t.u);
+    return u.length >= 12 ? u.slice(0, 160) : '';
+  };
+
+  /**
+   * Where a page exchange sits in the server's copy, or undefined.
+   *
+   * Tried in order of certainty: the message id, which ChatGPT and Claude share
+   * between page and server; the exact text; the text without formatting; and
+   * finally your own words alone, as long as they are distinctive and appear only
+   * once, which covers a reply the server caught mid-stream.
+   */
+  function locator(history) {
+    const byId = new Map();
+    const exact = new Map();
+    const loose = new Map();
+    const byUser = new Map();
+    const repeated = new Set();
+    history.forEach((t, i) => {
+      if (t.id) byId.set(t.id, i);
+      exact.set(signature(t), i);
+      loose.set(looseSig(t), i);
+      const su = userSig(t);
+      if (su) {
+        if (byUser.has(su)) repeated.add(su);
+        byUser.set(su, i);
+      }
+    });
+    return (t) => {
+      if (t.id && byId.has(t.id)) return byId.get(t.id);
+      let at = exact.get(signature(t));
+      if (at !== undefined) return at;
+      at = loose.get(looseSig(t));
+      if (at !== undefined) return at;
+      const su = userSig(t);
+      if (su && !repeated.has(su)) return byUser.get(su);
+      return undefined;
+    };
+  }
+
+  /**
    * Which record of the conversation to send.
    *
    * Server history is authoritative for the past — it starts at the true first
@@ -129,16 +181,14 @@
       return { turns: history, fromStart: !!rec.historyComplete, origin: 'history', pending: 0 };
     }
 
-    // Where each exchange sits in the server's copy.
-    const at = new Map();
-    history.forEach((t, i) => at.set(signature(t), i));
+    const find = locator(history);
 
     // The page is a window on the end of the conversation, so find the last thing
     // it shares with the server and line the two up there.
     let pageAt = -1;
     let histAt = -1;
     for (let i = page.length - 1; i >= 0; i--) {
-      const found = at.get(signature(page[i]));
+      const found = find(page[i]);
       if (found !== undefined) {
         pageAt = i;
         histAt = found;
@@ -149,7 +199,6 @@
     // Nothing in common. The page is always a window on the *end* of the
     // conversation, so whatever it holds came after everything the server told us
     // — which happens when several messages arrive before the next history fetch.
-    // Ignoring them, as this used to, meant new messages stopped counting.
     if (pageAt === -1) {
       return {
         turns: history.concat(page),
@@ -164,8 +213,13 @@
     // added to it. That distinction is the whole point: editing a message or
     // regenerating a reply *replaces* an exchange, and treating those as new is
     // what made the total creep past the real number.
+    const head = history.slice(0, histAt + 1);
+    // If the server caught the shared exchange before its reply had finished, the
+    // page has the finished reply.
+    const shared = page[pageAt];
+    if (shared.m && !head[histAt].m) head[histAt] = { ...head[histAt], m: shared.m };
     const tail = page.slice(pageAt + 1);
-    const combined = history.slice(0, histAt + 1).concat(tail);
+    const combined = head.concat(tail);
     const turns = combined.length >= history.length ? combined : history;
     const added = Math.max(0, turns.length - history.length);
 
@@ -214,33 +268,12 @@
       anchorsAt.push(i + 1);
     }
 
-    // A checkpoint we can see is not necessarily a checkpoint this chat received.
-    // Branching a conversation copies the earlier turns across, attachments and
-    // all, so a branch inherits the parent's file. We have no way to know whether
-    // its contents really came with it, and the two mistakes are not equally
-    // costly: one surplus file costs a single upload, while wrongly assuming the
-    // history is present costs the story. So a checkpoint is only trusted for
-    // spacing once we have actually sent one in this chat ourselves.
-    // Deliberately keyed on anchoredTotal, not anchoredOn. The latter is stamped
-    // when a file is put in the composer, so merely attaching one in a branched
-    // chat (and then taking it off again) would have been enough to start trusting
-    // the inherited file. anchoredTotal is only ever set once a send is confirmed.
-    const ours = typeof rec.anchoredTotal === 'number' && rec.anchoredTotal > 0;
-    const inherited = lastAnchorIndex >= 0 && !ours;
-
     let since;
     let basis;
-    if (lastAnchorIndex >= 0 && ours) {
+    if (lastAnchorIndex >= 0) {
       since = total - (lastAnchorIndex + 1);
       basis = 'conversation';
-    } else if (inherited) {
-      // Treat the whole branch as unlogged and send a fresh one. After that our
-      // own record exists and normal counting takes over.
-      since = total;
-      basis = 'inherited';
     } else if (typeof rec.anchoredTotal === 'number') {
-      // Only ever set once a file has actually gone out. A file merely sitting in
-      // the composer must not shorten the count, because it can still be removed.
       // Nothing found in the chat, but we know we placed one — it may not have
       // been sent yet, so fall back to what we recorded.
       since = Math.max(0, total - rec.anchoredTotal);
@@ -260,14 +293,123 @@
       anchorsAt,
       checkpoint: anchors + 1,
       basis,
-      inherited,
-      // An inherited file does not count as this chat having been anchored.
-      everAnchored: (lastAnchorIndex >= 0 && ours) || typeof rec.anchoredTotal === 'number',
+      everAnchored: lastAnchorIndex >= 0 || typeof rec.anchoredTotal === 'number',
       fromStart: picked.fromStart,
       origin: picked.origin,
       pending: picked.pending || 0,
       replaced: picked.replaced || 0
     };
+  }
+
+  /* ---------------------------------------------------------- file helpers */
+
+  const SITE_LABELS = { gemini: 'Gemini', chatgpt: 'ChatGPT', claude: 'Claude' };
+  const siteLabel = (id) => SITE_LABELS[id] || id || 'another chat';
+
+  function carriedNote(meta) {
+    const from = meta.carriedFrom || {};
+    return (
+      `Exchanges 1 to ${meta.carriedCount} happened earlier, in a chat on ${from.site || 'another service'}` +
+      (from.title ? ` called "${from.title}"` : '') +
+      '. This chat continues that same conversation, so they count exactly as much as ' +
+      'everything after them.'
+    );
+  }
+
+  /**
+   * Our own checkpoint files are bookkeeping, not part of the story, so the note
+   * that one was attached is left out of the file. Any other attachment stays.
+   */
+  function cleanForFile(t) {
+    const strip = (text) =>
+      String(text || '')
+        .replace(/\n*\[attached: ([^\]]*)\]/g, (whole, list) => {
+          const rest = list
+            .split(',')
+            .map((x) => x.trim())
+            .filter((x) => x && x !== 'memory anchor' && !/throughline-/i.test(x));
+          return rest.length ? `\n\n[attached: ${rest.join(', ')}]` : '';
+        })
+        .trim();
+    return { u: strip(t.u), m: t.m || '' };
+  }
+
+  const NAMES_NOTE =
+    'Names that recur in this log, with the exchange where each first and last ' +
+    'appears. When one comes up, its first appearance says who or what it is.';
+
+  // Capitalised words that are not names, however often they appear.
+  const NOT_NAMES = new Set(
+    ('the a an and but or so then when what why how who where which while this that these those there here ' +
+      'you your yours she her hers he him his they them their we our it its my me mine i im ive id ill ' +
+      'yes no not okay ok oh ah ahh uh um hmm huh hey hi hello well just still even now if as at in on of to ' +
+      'for with from by all some one two three any each every both either neither once again also too very ' +
+      'today tonight tomorrow yesterday morning evening night later before after meanwhile suddenly finally ' +
+      'maybe perhaps please thanks thank sorry sure right wait look let lets don dont can cant won wont ' +
+      'monday tuesday wednesday thursday friday saturday sunday january february march april may june july ' +
+      'august september october november december chapter scene part note notes ooc end log me you said ' +
+      'is are was were be been being do does did have has had will would could should might must shall ' +
+      'mr mrs ms dr sir lady lord miss').split(/\s+/)
+  );
+
+  /**
+   * Proper names that recur across the log.
+   *
+   * A long roleplay is mostly names, and the ones introduced early are exactly
+   * what a model loses. A short index gives it somewhere to look. Kept strict, so
+   * it lists real names rather than every word that started a sentence: a name
+   * has to recur across several exchanges, appear mid-sentence at least twice,
+   * and almost never appear in lower case.
+   */
+  function nameIndex(turns) {
+    if (turns.length < 4) return '';
+    const caps = new Map();
+    const lower = new Map();
+    const WORD = /[\p{L}][\p{L}'’-]*/gu;
+    turns.forEach((t, i) => {
+      const text = (t.u || '') + '\n' + (t.m || '');
+      WORD.lastIndex = 0;
+      let m;
+      while ((m = WORD.exec(text))) {
+        const w = m[0].replace(/['’]s$/, '').replace(/['’-]+$/, '');
+        if (w.length < 3) continue;
+        const first = w[0];
+        if (first === first.toLowerCase()) {
+          const k = w.toLowerCase();
+          lower.set(k, (lower.get(k) || 0) + 1);
+          continue;
+        }
+        if (w === w.toUpperCase()) continue; // shouting, not a name
+        // Sentence start: nothing but spaces and quote or emphasis marks since
+        // the last full stop, line break, or the start.
+        let j = m.index - 1;
+        while (j >= 0 && /[\s"“”'‘’*_(\[]/.test(text[j]) && text[j] !== '\n') j--;
+        const starts = j < 0 || /[.!?…:\n—–-]/.test(text[j]);
+        let e = caps.get(w);
+        if (!e) caps.set(w, (e = { first: i + 1, last: i + 1, hits: 0, mid: 0, in: new Set() }));
+        e.last = i + 1;
+        e.hits++;
+        e.in.add(i);
+        if (!starts) e.mid++;
+      }
+    });
+    const picked = [];
+    for (const [w, e] of caps) {
+      const k = w.toLowerCase();
+      if (NOT_NAMES.has(k) || NOT_NAMES.has(k.replace(/['’]/g, ''))) continue;
+      // Drawn-out sounds ("Aaaah", "Mmmmy", "Mma") and stammers ("Ah-ba") are not names.
+      if (/(\p{L})\1\1/u.test(k) || (k.length <= 4 && /^(\p{L})\1/u.test(k))) continue;
+      if (k.includes('-') && NOT_NAMES.has(k.split('-')[0])) continue;
+      if (e.in.size < 3 || e.mid < 2) continue;
+      if ((lower.get(k) || 0) > e.hits * 0.15) continue;
+      picked.push([w, e]);
+    }
+    picked.sort((a, b) => b[1].in.size - a[1].in.size || a[1].first - b[1].first);
+    return picked
+      .slice(0, 40)
+      .sort((a, b) => a[1].first - b[1].first)
+      .map(([w, e]) => `${w}: first #${e.first}, last #${e.last}`)
+      .join('\n');
   }
 
   /* ------------------------------------------------------------ tagged form */
@@ -309,6 +451,7 @@
     out.push(
       `<${names.root} format="throughline/1"` +
         ` chat="${attr(meta.title)}"` +
+        ` site="${attr(meta.site)}"` +
         ` checkpoint="${meta.checkpoint}"` +
         ` exchanges="${shaped.length}"` +
         ` reaches-start="${meta.fromStart ? 'true' : 'false'}"` +
@@ -320,6 +463,7 @@
     out.push('');
     out.push(`This is checkpoint ${meta.checkpoint} in this conversation.`);
     out.push(meta.fromStart ? COMPLETE_NOTE : PARTIAL_NOTE);
+    if (meta.carriedCount) out.push('', carriedNote(meta));
     if (meta.trimmedCount) {
       out.push('');
       out.push(
@@ -349,6 +493,14 @@
       out.push('</standing-notes>');
     }
 
+    if (meta.names) {
+      out.push('');
+      out.push('<names>');
+      out.push(NAMES_NOTE);
+      out.push(meta.names);
+      out.push('</names>');
+    }
+
     out.push('');
     shaped.forEach((t, i) => {
       out.push(`<${names.t} n="${i + 1}">`);
@@ -368,6 +520,13 @@
     out.push('');
     out.push(`</${names.root}>`);
     out.push('');
+    if (meta.notes && meta.notes.length <= 2000) {
+      // Models weigh the end of a long file most heavily, so the rules that must
+      // never slip are said again where they will be read last.
+      out.push('Standing notes, repeated because they always apply:');
+      out.push(meta.notes);
+      out.push('');
+    }
     out.push('Continue from the final entry above.');
     return out.join('\n');
   }
@@ -382,11 +541,12 @@
     out.push('');
     out.push(GUIDANCE);
     out.push('');
-    out.push('Chat: ' + meta.title);
+    out.push('Chat: ' + meta.title + (meta.site ? ' (' + meta.site + ')' : ''));
     out.push('Checkpoint: ' + meta.checkpoint);
     out.push('Exchanges in this log: ' + shaped.length);
     out.push('Written: ' + meta.writtenLocal);
     out.push(meta.fromStart ? COMPLETE_NOTE : PARTIAL_NOTE);
+    if (meta.carriedCount) out.push(carriedNote(meta));
     if (meta.trimmedCount) {
       out.push(
         `Note: ${meta.trimmedCount} entries from the middle of the conversation are shortened to ` +
@@ -399,6 +559,13 @@
       out.push('--- STANDING NOTES (these always apply) ---');
       out.push('');
       out.push(meta.notes);
+      out.push('');
+    }
+
+    if (meta.names) {
+      out.push('--- NAMES ---');
+      out.push(NAMES_NOTE);
+      out.push(meta.names);
       out.push('');
     }
 
@@ -418,6 +585,11 @@
       }
     });
     out.push('--- END OF LOG — continue from here ---');
+    if (meta.notes && meta.notes.length <= 2000) {
+      out.push('');
+      out.push('Standing notes, repeated because they always apply:');
+      out.push(meta.notes);
+    }
     return out.join('\n');
   }
 
@@ -425,17 +597,25 @@
 
   function build(rec, settings, title) {
     const picked = source(rec);
-    const shaped = fit(picked.turns, settings);
     // Which checkpoint this is, counted from the anchors already in the chat, so
-    // the files sort and read in order and a missing one is obvious.
+    // the files sort and read in order and a missing one is obvious. Only this
+    // chat's own exchanges count; a carried-over transcript has its own files.
     const checkpoint = picked.turns.filter(carriesAnchor).length + 1;
+    const carried = (rec.carry && Array.isArray(rec.carried) ? rec.carried : []).filter((t) => t.u || t.m);
+    const all = carried.concat(picked.turns).map(cleanForFile);
+    const shaped = fit(all, settings);
     const now = new Date();
+    const site = (TL.site && TL.site.label) || '';
     const meta = {
       checkpoint,
       title: title || rec.title || 'Untitled chat',
+      site,
       fromStart: picked.fromStart,
       trimmedCount: shaped.filter((t) => t.trimmed).length,
       notes: (settings.notes || '').trim(),
+      carriedCount: carried.length,
+      carriedFrom: rec.carry ? { title: rec.carry.title, site: siteLabel(rec.carry.provider) } : null,
+      names: settings.nameIndex === false ? '' : nameIndex(all),
       written: now.toISOString(),
       writtenLocal: now.toLocaleString()
     };
@@ -443,6 +623,8 @@
     return {
       text,
       count: shaped.length,
+      // This chat's own exchanges, which is what the spacing is measured against.
+      own: picked.turns.length,
       checkpoint,
       fromStart: picked.fromStart,
       origin: picked.origin,
@@ -457,11 +639,13 @@
   }
 
   function toFile(rec, settings, title) {
+    // A chat the site hasn't named yet takes the name of the one it continues.
+    if ((!title || title === 'Untitled chat') && rec.carry && rec.carry.title) title = rec.carry.title;
     const built = build(rec, settings, title);
     const name = fileName(rec, settings, title, built.count, built.checkpoint);
     const type = settings.extension === 'md' ? 'text/markdown' : 'text/plain';
     return { ...built, file: new File([built.text], name, { type }), name };
   }
 
-  TL.anchor = { PREFIX, build, toFile, fileName, slug, source, chooseTags, coverage, carriesAnchor, signature };
+  TL.anchor = { PREFIX, build, toFile, fileName, slug, source, chooseTags, coverage, carriesAnchor, signature, locator, nameIndex, cleanForFile };
 })();
