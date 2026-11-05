@@ -138,7 +138,9 @@
       if (bubble && bubble.contains(n)) return;
       for (const attr of ['title', 'aria-label']) {
         const v = (n.getAttribute(attr) || '').trim();
-        if (v && !/^remove\b/i.test(v) && FILE_NAME.test(v)) names.push(v);
+        // Button labels describe an action on a file ("Open preview of x.md",
+        // "Remove x.txt"); only a label that is the name itself counts.
+        if (v && !/^(remove|open|preview|download|view|copy|delete|close|show|hide|expand)\b/i.test(v) && FILE_NAME.test(v)) names.push(v);
       }
     });
     if (!names.some((n) => C.ANCHOR_NAME.test(n))) {
@@ -151,7 +153,9 @@
         }
       }
     }
-    return [...new Set(names)];
+    // A longer label that merely contains a name already found is the same file.
+    const unique = [...new Set(names)];
+    return unique.filter((n) => !unique.some((o) => o !== n && n.includes(o)));
   }
 
   function readUser(unit) {
