@@ -39,6 +39,8 @@
   let backfilling = false;
   let lastAttemptAt = 0;
   let failedAttempts = 0;
+  // Set when an automatic attach couldn't be confirmed; see maybeAnchor.
+  let autoPaused = false;
   let lastPath = location.pathname;
   const startedAt = Date.now();
   const SETTLE_IN_MS = 4000; // let the page finish booting before anchoring
@@ -116,6 +118,7 @@
     rec.title = TL.dom.chatTitle();
     statsStale = true;
     historyTries = 0;
+    autoPaused = false;
     paint();
     if (cid !== PENDING) syncHistory({});
   }
@@ -172,6 +175,7 @@
       logged,
       since,
       waiting: TL.attach.waiting(),
+      paused: autoPaused,
       every: every(),
       enabled: settings.enabled,
       visible: settings.showPill
@@ -201,10 +205,18 @@
     // An empty composer means whatever we placed has been sent. That clears the
     // pause between attempts, so the next anchor can go the moment it's due
     // rather than waiting out a cooldown meant for failures.
-    if (TL.dom.attachmentCount() === 0) {
+    // Both checks, because a site redesign can hide its tiles from the first
+    // and then an unseen file would look like a sent one.
+    if (TL.dom.attachmentCount() === 0 && !TL.common.ourFileVisible()) {
       TL.attach.forgetPlaced();
       lastAttemptAt = 0;
       failedAttempts = 0;
+    }
+    // A checkpoint turned up in the chat itself, so the one we couldn't confirm
+    // was sent after all. Automatic checkpoints can carry on.
+    if (autoPaused && counts().since === 0) {
+      autoPaused = false;
+      TL.log.info('a checkpoint reached the chat, automatic checkpoints resume');
     }
     if (changed) {
       dirty = true;
@@ -300,8 +312,14 @@
     if (Date.now() - startedAt < SETTLE_IN_MS) return;
     if (TL.dom.isStreaming()) return;
 
-    // Something is already waiting in the composer — don't pile another on top.
-    if (TL.dom.attachmentCount() > 0) return;
+    // Something is already waiting in the composer, so don't pile another on
+    // top. Any Throughline file on the page counts, whatever the site's layout.
+    if (TL.dom.attachmentCount() > 0 || TL.common.ourFileVisible()) return;
+
+    // After an automatic attach that couldn't be confirmed, stop. The file may
+    // well have gone up anyway, and trying again on a timer is how a layout
+    // change turns into a stream of duplicate uploads. Tapping the pill retries.
+    if (autoPaused) return;
 
     // Once due, the threshold stays crossed until the anchor is actually sent, so
     // without a pause between attempts this would fire on every single check.
@@ -350,6 +368,7 @@
 
       const result = await TL.attach.attach(built.file);
       if (result.ok) {
+        autoPaused = false;
         failedAttempts = 0;
         rec.anchoredAt = counts().logged;
         // What the file covers of this chat, which is what the next anchor is
@@ -378,11 +397,19 @@
         );
       } else {
         failedAttempts++;
+        if (automatic) {
+          autoPaused = true;
+          TL.log.warn('automatic checkpoints paused for this chat: the attach could not be confirmed', { tried: result.tried });
+        }
         TL.pill.say(
-          `<b>Couldn't attach the file.</b> Tried ${(result.tried || []).join(', ') || 'every route'}. ` +
-          `The log is safe — open Throughline, use “Save a copy”, then drag it in.`,
-          { warn: true, ms: 12000 }
+          automatic
+            ? `<b>Couldn't confirm the file attached.</b> Check your message box: if it's there, just send. ` +
+              `Automatic checkpoints are paused for this chat so nothing gets uploaded twice. Tap this pill to try again.`
+            : `<b>Couldn't attach the file.</b> Tried ${(result.tried || []).join(', ') || 'every route'}. ` +
+              `The log is safe. Open Throughline, use “Save a copy”, then drag it in.`,
+          { warn: true, ms: 15000 }
         );
+        paint();
       }
       return { ...result, count: built.count, name: built.name };
     } finally {
@@ -567,6 +594,7 @@
             every: every(),
             carry: rec && rec.carry ? { ...rec.carry } : null,
             waiting: TL.attach.waiting(),
+            autoPaused,
             chatNotes: (rec && rec.notes) || '',
             canType: !!TL.dom.composer(),
             willSend: picked.turns.length,

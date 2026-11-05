@@ -120,7 +120,7 @@
     wrap.style.bottom = bottom + 'px';
   }
 
-  function update({ logged, since, every, enabled, visible, waiting }) {
+  function update({ logged, since, every, enabled, visible, waiting, paused }) {
     if (hiddenForSession || !visible) {
       if (host) host.style.display = 'none';
       return;
@@ -132,6 +132,12 @@
     if (!enabled) {
       label.textContent = 'Throughline paused';
       pill.title = 'Logging is off. Open Throughline to switch it back on.';
+      return;
+    }
+    if (paused && !waiting) {
+      label.innerHTML =
+        `<span>${logged} logged</span> <span class="sep">·</span> <span class="ready">auto paused, tap to attach</span>`;
+      pill.title = "An automatic attach couldn't be confirmed, so Throughline stopped to avoid duplicate uploads. Tap to attach.";
       return;
     }
     if (waiting) {

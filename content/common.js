@@ -348,7 +348,50 @@
     return s.replace(/<\/?(?:box|row|col|stack)\b[^>]*>/g, '').replace(/\n{3,}/g, '\n\n');
   }
 
+  // Messages in the transcript, on every site. A Throughline file in a sent
+  // message is history, not something waiting to be sent.
+  const TRANSCRIPT =
+    '[data-turn-key], [data-message-author-role], [data-testid="user-message"], ' +
+    '[data-testid="assistant-message"], user-query, model-response, .conversation-container';
+
+  /**
+   * Is a Throughline file sitting somewhere on the page, outside the transcript?
+   *
+   * This is the check that doesn't depend on any site's layout. Every site puts
+   * the full filename in a tile's labels (aria-label or title) even when the
+   * visible text is shortened, so a label containing our filename means the
+   * file is there, wherever the site has decided to draw it.
+   *
+   * @param {string} [name]  a specific file; any Throughline file if omitted
+   */
+  function ourFileVisible(name) {
+    // Sites rename duplicates ("…exchanges(1).txt"), so match on the stem.
+    const stem = String(name || 'throughline-').replace(/\.[a-z0-9]+$/i, '').toLowerCase();
+    if (!stem) return false;
+    // Look only around the composer: start at the text box and climb while the
+    // ancestor holds no messages. A file already sent sits in the transcript and
+    // must never look like one waiting to go.
+    let scope = document;
+    const box = TL.dom && TL.dom.composer && TL.dom.composer();
+    if (box) {
+      let node = box;
+      for (let i = 0; i < 16 && node.parentElement && node.parentElement !== document.body; i++) {
+        if (node.parentElement.querySelector(TRANSCRIPT)) break;
+        node = node.parentElement;
+      }
+      scope = node;
+    }
+    const nodes = scope.querySelectorAll('[aria-label*="throughline-" i], [title*="throughline-" i]');
+    for (const n of nodes) {
+      if (n.closest(TRANSCRIPT)) continue;
+      const label = ((n.getAttribute('aria-label') || '') + ' ' + (n.getAttribute('title') || '')).toLowerCase();
+      if (label.includes(stem)) return true;
+    }
+    return false;
+  }
+
   TL.common = {
+    ourFileVisible,
     tidyReply,
     unwrapLayout,
     ANCHOR_LABEL,

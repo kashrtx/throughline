@@ -178,11 +178,29 @@
     return C.first(document, SEL.composer);
   }
 
+  /**
+   * The part of the page that holds both the text box and its file tiles.
+   *
+   * Older layouts wrap it all in a <form>. The current one has no form, and the
+   * nearest layout box around the text is only the typing row; the tiles sit in
+   * a sibling attachments area. So the region is whichever ancestor holds both,
+   * and a candidate that doesn't contain the text box is never used.
+   */
   function composerRegion() {
-    const direct = C.first(document, SEL.composerRegion);
-    if (direct) return direct;
     const box = composer();
-    return (box && (box.closest('form') || box.closest('[data-composer-layout]'))) || null;
+    for (const sel of SEL.composerRegion) {
+      const form = document.querySelector(sel);
+      if (form && (!box || form.contains(box))) return form;
+    }
+    if (!box) return null;
+    const form = box.closest('form');
+    if (form) return form;
+    const body = box.closest('[data-composer-body]');
+    if (body) return body;
+    for (let node = box.parentElement, i = 0; node && i < 12; node = node.parentElement, i++) {
+      if (node.querySelector('[data-composer-attachments]')) return node;
+    }
+    return box.closest('[data-composer-layout]');
   }
 
   function dropTargets() {
@@ -209,9 +227,11 @@
       .map((x) => x.input);
   }
 
+  const CHIP = '[class*="group/composer-attachment"], [class*="resource-card"], [class*="resource-row"], [data-testid*="attachment" i], [data-testid*="file-tile" i]';
+
   function normaliseChip(n) {
     return (
-      n.closest('[class*="resource-card"], [class*="resource-row"], [data-testid*="attachment" i], [data-testid*="file-tile" i]') ||
+      n.closest(CHIP) ||
       (n.matches('button') ? n.parentElement : n)
     );
   }
@@ -221,6 +241,8 @@
       composerRegion(),
       composer(),
       [
+        '[class*="group/composer-attachment"]',
+        '[data-composer-attachments] [aria-label^="Remove" i]',
         '[class*="group/resource-card"]',
         '[class*="resource-card"]',
         '[data-testid*="attachment" i]',

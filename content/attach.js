@@ -45,6 +45,7 @@
    */
   function alreadyAttached(name) {
     if (namedInComposer(name)) return true;
+    if (TL.common.ourFileVisible(name)) return true;
     const recent = placed.name === name && Date.now() - placed.at < 20 * 60 * 1000;
     return recent && TL.dom.attachmentCount() > 0;
   }
@@ -55,13 +56,23 @@
    * Uploading takes a moment, so this polls quickly rather than guessing a delay,
    * and gives up in a few seconds so a dead route doesn't hold everything up.
    */
-  async function grew(before, ms) {
+  async function grew(before, ms, name) {
     const until = Date.now() + ms;
     while (Date.now() < until) {
-      if (TL.dom.attachmentCount() > before) return true;
+      if (landed(before, name)) return true;
       await sleep(100);
     }
     return false;
+  }
+
+  /**
+   * Did the file arrive? Either the site's own tile count went up, or a tile
+   * labelled with our filename appeared. The second needs no knowledge of the
+   * site's layout, so it still works after a redesign.
+   */
+  let current = '';
+  function landed(before, name) {
+    return TL.dom.attachmentCount() > before || TL.common.ourFileVisible(name || current);
   }
 
   /**
@@ -98,8 +109,12 @@
       try {
         zone.dispatchEvent(new DragEvent('dragenter', opts));
         zone.dispatchEvent(new DragEvent('dragover', opts));
-        zone.dispatchEvent(new DragEvent('drop', opts));
-        if (await grew(before, 700)) return 'drop';
+        // A page that takes the file cancels the browser's own handling of the
+        // drop. If it did, the file is on its way even if we can't see a tile,
+        // so dropping it on the next target would only upload it again.
+        const taken = !zone.dispatchEvent(new DragEvent('drop', opts));
+        if (await grew(before, taken ? 2500 : 700)) return 'drop';
+        if (taken) return UNCONFIRMED;
       } catch (_) {
         /* fall through */
       }
@@ -114,14 +129,16 @@
       if (!target) continue;
       try {
         if (target === editor) editor.focus();
-        target.dispatchEvent(
+        // Same as a drop: a cancelled paste means the page took the file.
+        const taken = !target.dispatchEvent(
           new ClipboardEvent('paste', {
             bubbles: true,
             cancelable: true,
             clipboardData: transferFor(file)
           })
         );
-        if (await grew(before, 700)) return 'paste';
+        if (await grew(before, taken ? 2500 : 700)) return 'paste';
+        if (taken) return UNCONFIRMED;
       } catch (_) {
         /* fall through */
       }
@@ -196,6 +213,9 @@
     return [preferred, ...names.filter((n) => n !== preferred)];
   }
 
+  // A route's way of saying "the page took the file, but I can't see it".
+  const UNCONFIRMED = { unconfirmed: true };
+
   async function attach(file) {
     const log = TL.log;
     if (alreadyAttached(file.name)) {
@@ -205,6 +225,7 @@
 
     const before = TL.dom.attachmentCount();
     const tried = [];
+    current = file.name;
     log.start('attach');
 
     const succeeded = async (how, name) => {
@@ -225,15 +246,25 @@
       // A slow upload may have landed after the previous route gave up. Check
       // before firing another, or the same file goes up twice and Gemini rejects
       // the duplicate.
-      if (TL.dom.attachmentCount() > before) return succeeded('a moment later', tried[0]);
+      if (landed(before, file.name)) return succeeded('a moment later', tried[0]);
 
       const how = await ROUTES[name](file, before);
-      if (how) return succeeded(how, name);
       tried.push(name);
+      if (how === UNCONFIRMED) {
+        // Give it a last moment to show, then stop: trying another route now
+        // would only upload a second copy.
+        if (await grew(before, 3000, file.name)) return succeeded(name, name);
+        log.warn('the page took the file but no tile appeared; not trying again', { file: file.name, route: name });
+        return { ok: false, unconfirmed: true, tried };
+      }
+      if (how) {
+        tried.pop();
+        return succeeded(how, name);
+      }
     }
 
     // Everything has fired; give the uploads a final chance to land.
-    if (await grew(before, 4000)) return succeeded('a moment later', tried[0]);
+    if (await grew(before, 4000, file.name)) return succeeded('a moment later', tried[0]);
     log.warn('could not attach', { file: file.name, tried });
     return { ok: false, tried };
   }
@@ -245,6 +276,7 @@
    * the counting never relies on it, since a file can still be taken off.
    */
   function waiting() {
+    if (placed.name && TL.common.ourFileVisible(placed.name)) return true;
     return !!placed.name && Date.now() - placed.at < 20 * 60 * 1000 && TL.dom.attachmentCount() > 0;
   }
 

@@ -275,6 +275,11 @@ isn't asking for site access.
 **The log doesn't reach the start of an old chat.** Click **Load the full history
 for this chat**. The panel tells you if it can't get there, and why.
 
+**The pill says "auto paused, tap to attach".** An automatic attach couldn't
+confirm the file arrived, so Throughline stopped rather than risk uploading it
+twice. Look at your message box: if the file is there, just send and it carries on
+by itself. If it isn't, tap the pill to try again.
+
 **"Couldn't attach the file."** Your log is safe. Click **Save a copy** and drag
 the file into the chat yourself. The message says which methods it tried, which
 is the useful bit if something needs fixing.
@@ -324,6 +329,13 @@ one object at the top. If a site changes its page, that's the only place to look
 ---
 
 ## What changed
+
+**4.1.1** Fixes ChatGPT attaching the log over and over. ChatGPT's new message
+box draws file tiles somewhere Throughline wasn't looking, so it thought every
+upload had failed and kept trying. It now finds them, also recognises its own file
+by name whatever the layout, and stops after the first route the site accepts. If
+an automatic attach ever can't be confirmed, it pauses automatic checkpoints for
+that chat instead of retrying, so a future redesign can't eat your upload limit.
 
 **4.1** Each site gets its own interval out of the box (Gemini 13, ChatGPT 80,
 Claude 100), and all three can be changed from any tab. Standing notes can belong

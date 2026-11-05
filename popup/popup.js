@@ -274,6 +274,9 @@ function render() {
       : ready
         ? '— attaching on your next reply'
         : `— ${every - state.since} to go`;
+  if (live && state.autoPaused && !state.waiting) {
+    ui.verdict.textContent = "— automatic attach paused for this chat. Check your message box, or press Attach now.";
+  }
   if (live && state.waiting) {
     // The count resets once the message goes out; until then say what is
     // happening instead of showing a number that looks like a failure.
@@ -355,6 +358,7 @@ async function refresh() {
     carry: status.carry || null,
     canType: status.canType !== false,
     waiting: !!status.waiting,
+    autoPaused: !!status.autoPaused,
     chatNotes: typeof status.chatNotes === 'string' ? status.chatNotes : '',
     key: status.key || ''
   };
