@@ -237,12 +237,85 @@
     paint();
   }
 
-  const tick = debounce(async () => {
-    await switchChat();
-    if (!settings.enabled) { paint(); return; }
-    await readPage();
-    await maybeAnchor();
-  }, SETTLE_MS);
+  /**
+   * One check of the page: which chat, what's new, whether a checkpoint is due.
+   *
+   * The page-change watcher and the poll both ask for this, and left alone they
+   * could run at the same moment, each loading and saving the chat over the
+   * other. So checks go through here one at a time; a request that arrives
+   * while one is running just asks for one more pass after it.
+   */
+  let checking = null;
+  let checkAgain = false;
+
+  /*
+   * After the extension is updated or reloaded, this copy keeps running in tabs
+   * that were already open, but the browser cuts it off: every storage call
+   * fails. Browsers don't load the new version into those tabs, so the right
+   * thing is to stop quietly and ask for a refresh, rather than poll and fail
+   * every few seconds while saving nothing.
+   */
+  let retired = false;
+  let domObserver = null;
+  const readId = () => {
+    try {
+      return EXT.runtime && EXT.runtime.id;
+    } catch (_) {
+      return undefined;
+    }
+  };
+  // Only an id that was there and then vanished means we were cut off; a
+  // browser that never provides one keeps working as normal.
+  const hadId = !!readId();
+  function stillConnected() {
+    return !hadId || !!readId();
+  }
+  function retire() {
+    if (retired) return;
+    retired = true;
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = null;
+    if (domObserver) domObserver.disconnect();
+    try {
+      TL.pill.say('<b>Throughline was updated.</b> Refresh this tab to keep logging. Nothing already saved is lost.', {
+        warn: true,
+        ms: 60 * 60 * 1000
+      });
+    } catch (_) {
+      /* the page may be going away */
+    }
+  }
+
+  async function check() {
+    if (retired) return;
+    if (!stillConnected()) return retire();
+    if (checking) {
+      checkAgain = true;
+      return checking;
+    }
+    checking = (async () => {
+      try {
+        do {
+          checkAgain = false;
+          await switchChat();
+          if (!settings.enabled) {
+            paint();
+            continue;
+          }
+          await readPage();
+          await maybeAnchor();
+        } while (checkAgain);
+      } catch (err) {
+        if (!stillConnected() || /context invalidated/i.test(String(err && err.message))) retire();
+        else TL.log.error('check failed', err && err.message);
+      } finally {
+        checking = null;
+      }
+    })();
+    return checking;
+  }
+
+  const tick = debounce(check, SETTLE_MS);
 
   /* ---------------------------------------------------------------- history */
 
@@ -520,10 +593,10 @@
    * but the work behind them is debounced and fingerprinted, so it's cheap.
    */
   function watchDom() {
-    const observer = new MutationObserver(() => {
+    const observer = (domObserver = new MutationObserver(() => {
       lastChangeAt = Date.now(); // activity, so keep checking briskly
       tick();
-    });
+    }));
     // Deliberately not watching characterData: a streaming reply changes text
     // constantly and would fire this thousands of times for no benefit, since only
     // finished exchanges are recorded. New turns arrive as nodes, and the poll
@@ -545,22 +618,18 @@
       try {
         // Nothing changes in a tab you can't see, and waking a sleeping processor
         // costs far more on a phone than the work itself.
-        if (!document.hidden && settings.enabled && !backfilling && !attaching) {
-          await switchChat();
-          await readPage();
-          await maybeAnchor();
-        }
+        if (!document.hidden && settings.enabled && !backfilling && !attaching) await check();
       } catch (err) {
         TL.log.error('check failed', err && err.message);
       } finally {
-        pollTimer = setTimeout(run, pollDelay());
+        if (!retired) pollTimer = setTimeout(run, pollDelay());
       }
     };
     pollTimer = setTimeout(run, pollDelay());
 
     // Come straight back to life when the tab is looked at again.
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) return;
+      if (document.hidden || retired) return;
       lastChangeAt = Date.now();
       if (pollTimer) clearTimeout(pollTimer);
       run();
@@ -574,17 +643,16 @@
         tick();
       }
     };
-    for (const method of ['pushState', 'replaceState']) {
-      const original = history[method];
-      history[method] = function (...args) {
-        const out = original.apply(this, args);
-        setTimeout(check, 50);
-        return out;
-      };
+    // These sites change chats without loading a page. A content script can't
+    // see the site's own pushState calls (it runs in a separate world), but the
+    // Navigation API reports them to every world, so a chat switch is noticed
+    // at once. Browsers without it fall back on the poll, which re-reads the
+    // address on every pass.
+    const nav = globalThis.navigation;
+    if (nav && typeof nav.addEventListener === 'function') {
+      nav.addEventListener('currententrychange', () => setTimeout(check, 50));
     }
     window.addEventListener('popstate', () => setTimeout(check, 50));
-    // No timer here: pushState is patched above and the poll re-reads the address
-    // on every pass, so a heartbeat purely for the URL was a wasted wakeup.
   }
 
   EXT.runtime.onMessage.addListener((msg, _sender, reply) => {

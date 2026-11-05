@@ -37,6 +37,20 @@
   const key = (cid) => 'chat:' + cid;
   const historyKey = (cid) => 'hist:' + cid;
   const carryKey = (cid) => 'carry:' + cid;
+
+  /*
+   * Turns are stored in blocks of BLOCK, each under its own key, so that a new
+   * message rewrites one small block instead of the whole conversation. In a
+   * 400-exchange chat that is a few kilobytes per message instead of half a
+   * megabyte. What each block last looked like on disk is remembered, and only
+   * blocks that differ are written.
+   */
+  const BLOCK = 50;
+  const blockKey = (cid, i) => 'turns:' + cid + ':' + i;
+  const written = new Map(); // cid -> [serialised block, ...] as last read or written
+  const blockKeys = (cid, n) => Array.from({ length: n }, (_, i) => blockKey(cid, i));
+  /** Every key a chat can occupy, given how many blocks it has. */
+  const chatKeys = (cid, n) => [key(cid), historyKey(cid), carryKey(cid), ...blockKeys(cid, n)];
   const INDEX = 'index';
 
   /**
@@ -74,6 +88,24 @@
   async function loadChat(cid) {
     const got = await EXT.storage.local.get([key(cid), historyKey(cid), carryKey(cid)]);
     const rec = { ...emptyRecord(), ...(got[key(cid)] || {}) };
+    const blocks = (rec.tb && rec.tb.n) || 0;
+    if (blocks) {
+      // Turns live in their own blocks. Remember exactly what is on disk, so the
+      // next save can skip every block that hasn't changed.
+      const parts = await EXT.storage.local.get(blockKeys(cid, blocks));
+      const seen = [];
+      rec.turns = {};
+      for (let i = 0; i < blocks; i++) {
+        const part = parts[blockKey(cid, i)] || {};
+        Object.assign(rec.turns, part);
+        seen.push(JSON.stringify(part));
+      }
+      written.set(cid, seen);
+    } else {
+      // Written by an older version with the turns inline: saved in blocks next time.
+      written.delete(cid);
+    }
+    delete rec.tb;
     const stored = got[historyKey(cid)];
     if (stored) {
       rec.history = stored.turns || [];
@@ -102,8 +134,36 @@
     delete live.page;           // re-read from the page within seconds anyway
     delete live.changed;
     delete live.carried;        // its own key
+    delete live.turns;          // in blocks, below
+
+    const order = rec.order || [];
+    const turns = rec.turns || {};
+    const n = Math.ceil(order.length / BLOCK);
+    const before = written.get(cid) || [];
+    const out = {};
+    const now = [];
+    for (let i = 0; i < n; i++) {
+      const part = {};
+      for (const id of order.slice(i * BLOCK, (i + 1) * BLOCK)) if (turns[id]) part[id] = turns[id];
+      const text = JSON.stringify(part);
+      now.push(text);
+      if (before[i] !== text) out[blockKey(cid, i)] = part;
+    }
+    live.tb = { n, size: BLOCK };
+    // Blocks first, then the record that says how many there are, so a reader
+    // never finds a count pointing at blocks that aren't there yet.
+    if (Object.keys(out).length) await EXT.storage.local.set(out);
     await EXT.storage.local.set({ [key(cid)]: live });
+    if (before.length > n) await EXT.storage.local.remove(blockKeys(cid, before.length).slice(n));
+    written.set(cid, now);
     await touchIndex(cid, rec);
+  }
+
+  /** How many turn blocks a chat has on disk, without loading them. */
+  async function blockCount(cid) {
+    const got = await EXT.storage.local.get(key(cid));
+    const rec = got[key(cid)];
+    return Math.max((rec && rec.tb && rec.tb.n) || 0, (written.get(cid) || []).length);
   }
 
   /** Keep the chat list current. Pending records are never listed. */
@@ -143,7 +203,8 @@
   }
 
   async function dropChat(cid) {
-    await EXT.storage.local.remove([key(cid), historyKey(cid), carryKey(cid)]);
+    await EXT.storage.local.remove(chatKeys(cid, await blockCount(cid)));
+    written.delete(cid);
     const got = await EXT.storage.local.get(INDEX);
     if (got[INDEX] && got[INDEX][cid]) {
       delete got[INDEX][cid];
@@ -160,7 +221,8 @@
     const old = await loadChat(cid);
     const keep = old.carry && old.carried.length && Date.now() - (old.carry.at || 0) < 6 * 3600 * 1000;
     const notes = (old.notes || '').trim() && Date.now() - (old.seen || 0) < 6 * 3600 * 1000 ? old.notes : '';
-    await EXT.storage.local.remove([key(cid), historyKey(cid)]);
+    await EXT.storage.local.remove([key(cid), historyKey(cid), ...blockKeys(cid, await blockCount(cid))]);
+    written.delete(cid);
     if (!keep) await dropCarry(cid);
     const rec = await loadChat(cid);
     if (keep) rec.carry = old.carry;
@@ -316,30 +378,50 @@
     return rec.order.map((id) => ({ id, ...(rec.turns[id] || { u: '', m: '' }) }));
   }
 
-  /** Keep storage tidy by dropping the least recently seen chats. */
+  /**
+   * Keep storage tidy by dropping the least recently seen chats.
+   *
+   * This runs once a day, so it must stay light: it works from the small chat
+   * list rather than loading every stored conversation, which in a long-used
+   * install is tens of megabytes at once. Where the browser can list keys
+   * without their values, it also sweeps up pieces left behind by a chat that
+   * is already gone.
+   */
   async function prune(maxConversations) {
-    const all = await EXT.storage.local.get(null);
-    const chats = Object.keys(all)
-      .filter((k) => k.startsWith('chat:'))
-      .map((k) => ({ k, seen: all[k].seen || 0 }))
-      .sort((a, b) => b.seen - a.seen);
-    const old = chats.slice(maxConversations).map((c) => c.k.replace(/^chat:/, ''));
-    const stale = old.flatMap((cid) => [key(cid), historyKey(cid), carryKey(cid)]);
-    // Carried transcripts and history whose chat record has already gone.
-    for (const k of Object.keys(all)) {
-      const m = /^(hist|carry):(.*)$/.exec(k);
-      if (m && !all[key(m[2])]) stale.push(k);
+    const got = await EXT.storage.local.get(INDEX);
+    const index = got[INDEX] || {};
+    const byAge = Object.entries(index).sort((a, b) => (b[1].s || 0) - (a[1].s || 0));
+    const old = byAge.slice(maxConversations).map(([cid]) => cid);
+    for (const cid of old) {
+      await dropChat(cid);
+      delete index[cid];
+    }
+    if (old.length) await EXT.storage.local.set({ [INDEX]: index });
+
+    if (typeof EXT.storage.local.getKeys !== 'function') return;
+    let keys;
+    try {
+      keys = await EXT.storage.local.getKeys();
+    } catch (_) {
+      return;
+    }
+    const have = new Set(keys);
+    const stale = [];
+    for (const k of keys) {
+      const m = /^(?:hist|carry):(.*)$/.exec(k) || /^turns:(.*):\d+$/.exec(k);
+      if (m && !have.has(key(m[1]))) stale.push(k);
     }
     if (stale.length) await EXT.storage.local.remove(stale);
-    const index = all[INDEX] || {};
+    // List entries for chats whose record has gone.
+    const after = (await EXT.storage.local.get(INDEX))[INDEX] || {};
     let touched = false;
-    for (const cid of Object.keys(index)) {
-      if (!all[key(cid)] || old.includes(cid)) {
-        delete index[cid];
+    for (const cid of Object.keys(after)) {
+      if (!have.has(key(cid))) {
+        delete after[cid];
         touched = true;
       }
     }
-    if (touched) await EXT.storage.local.set({ [INDEX]: index });
+    if (touched) await EXT.storage.local.set({ [INDEX]: after });
   }
 
   TL.store = {

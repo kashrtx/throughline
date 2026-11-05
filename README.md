@@ -346,6 +346,13 @@ one object at the top. If a site changes its page, that's the only place to look
 
 ## What changed
 
+**4.2.2** Lighter and steadier for daily use. Each new message now saves a few
+kilobytes instead of rewriting the whole chat (in a 400-exchange chat that was
+half a megabyte every time you sent something). The daily tidy-up no longer loads
+every stored chat at once. Switching chats is picked up straight away. After you
+update Throughline, open tabs say so and ask for a refresh instead of quietly
+failing in the background.
+
 **4.2.1** Works with ChatGPT's file library. When you pick a file with @ or from
 the library, ChatGPT puts it inline in your message instead of as a card.
 Throughline now lists it as an attachment instead of logging its name as words,
