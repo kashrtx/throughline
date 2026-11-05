@@ -657,6 +657,11 @@
           reply(out);
           break;
         }
+        case 'downloadText': {
+          TL.attach.download(String((msg && msg.text) || ''), String((msg && msg.name) || 'throughline-log.txt'), 'text/plain');
+          reply({ ok: true });
+          break;
+        }
         case 'setChatNotes': {
           if (!rec) { reply({ ok: false }); break; }
           rec.notes = String((msg && msg.text) || '').slice(0, 20000);

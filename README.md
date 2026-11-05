@@ -94,7 +94,7 @@ Click the Throughline icon in your toolbar.
 | **Notes for every chat** | Notes added to every checkpoint everywhere |
 | **Attach now** | Attaches the log this second, whatever the count says |
 | **Save a copy** | Downloads the log as a file |
-| **Continue from another chat** | Brings another chat's whole log into this one |
+| **Continue from another chat** | Brings another chat's whole log into this one, or saves or deletes a chat's log |
 | **Load the full history for this chat** | Fetches the chat from its very first message |
 
 ### How often to attach
@@ -144,6 +144,22 @@ The whole log goes into your message box, along with a starter prompt if you
 leave that box ticked. From then on every checkpoint in the new chat starts with
 the old story, numbered first, with a note saying where it came from. The chat's
 standing notes come along too.
+
+### Saving or deleting an old chat's log
+
+Throughline remembers chats even after you delete them on the site, which has
+saved me more than once: if a chat gets deleted by accident, the whole story is
+still in that list, ready to bring into a new chat.
+
+Tap a chat in the **Continue from another chat** list and two options show up
+under it. **Save its log** downloads the full log as a file, and it works from any
+tab, so you don't need a chat open. **Delete** gets rid of Throughline's copy
+for good, after asking you first. It never touches the chat on the site itself,
+but if you already deleted it there, this is the last copy, so the confirm box
+offers to save it before you go ahead.
+
+One thing to know: if the chat is still open in a tab, Throughline will start
+logging it again. Close the tab first.
 
 ---
 
@@ -329,6 +345,10 @@ one object at the top. If a site changes its page, that's the only place to look
 ---
 
 ## What changed
+
+**4.2** Tap a chat in the Continue from another chat list to save its log or
+delete it, with a confirm step so nothing goes by accident. Saving works from any
+tab. Messages in the panel no longer get replaced by routine ones a second later.
 
 **4.1.3** Right before an automatic checkpoint, Throughline now checks the site's
 own history to see whether one was just sent. If the page didn't show the file on

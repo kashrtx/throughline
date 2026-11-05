@@ -76,7 +76,21 @@
       <div id="carryPick">
         <p class="hint">Bring a roleplay across, from this site or another. Its whole log goes on your next message and stays at the top of every checkpoint after.</p>
         <input id="carryFilter" class="filter" type="search" placeholder="Find a chat" aria-label="Find a chat" hidden />
+        <p class="hint" id="carryAway" hidden>Open a chat on Gemini, ChatGPT or Claude to bring one in. From here you can still save or delete their logs.</p>
         <div id="carryList" class="chat-list" role="listbox" aria-label="Chat to continue from"></div>
+        <div id="chatActions" class="chat-actions" hidden>
+          <button id="chatSave" class="link" type="button">Save its log</button>
+          <span class="dot" aria-hidden="true">·</span>
+          <button id="chatDelete" class="link danger" type="button">Delete</button>
+        </div>
+        <div id="chatConfirm" class="chat-confirm" role="alertdialog" aria-labelledby="chatConfirmText" hidden>
+          <p id="chatConfirmText"></p>
+          <div class="confirm-row">
+            <button id="chatConfirmDelete" class="danger-btn" type="button">Delete log</button>
+            <button id="chatConfirmSave" class="ghost small" type="button">Save it first</button>
+            <button id="chatConfirmCancel" class="link" type="button">Keep it</button>
+          </div>
+        </div>
         <label class="check carry-prompt">
           <input type="checkbox" id="carryPrompt" />
           <span>Also put a starter prompt in the message box
@@ -167,6 +181,10 @@
 
   <footer id="status" role="status"></footer>
 
+  <!-- The same file builder the chat tabs use, so a log can be saved from here. -->
+  <script src="../content/common.js"></script>
+  <script src="../content/store.js"></script>
+  <script src="../content/anchor.js"></script>
   <script src="prompts.js"></script>
   <script src="popup.js"></script>
 </body>

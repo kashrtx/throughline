@@ -42,6 +42,16 @@ const ui = {
   carryDrop: el('carryDrop'),
   carryPick: el('carryPick'),
   carryList: el('carryList'),
+  carryAway: el('carryAway'),
+  carryPromptRow: document.querySelector('.carry-prompt'),
+  chatActions: el('chatActions'),
+  chatSave: el('chatSave'),
+  chatDelete: el('chatDelete'),
+  chatConfirm: el('chatConfirm'),
+  chatConfirmText: el('chatConfirmText'),
+  chatConfirmDelete: el('chatConfirmDelete'),
+  chatConfirmSave: el('chatConfirmSave'),
+  chatConfirmCancel: el('chatConfirmCancel'),
   carryFilter: el('carryFilter'),
   carryGo: el('carryGo'),
   nameIndex: el('nameIndex'),
@@ -247,9 +257,18 @@ function tokens(chars) {
   return t < 1000 ? String(t) : t < 1000000 ? Math.round(t / 1000) + 'k' : (t / 1000000).toFixed(1) + 'M';
 }
 
+let statusAt = 0;
 function setStatus(text, tone = '') {
   ui.status.textContent = text;
   ui.status.className = tone;
+  statusAt = Date.now();
+}
+
+/** A routine line that never covers up something you just did. */
+function quietStatus(text) {
+  if (Date.now() - statusAt < 8000 && ui.status.textContent !== text) return;
+  ui.status.textContent = text;
+  ui.status.className = '';
 }
 
 let state = { logged: 0, since: 0, chars: 0, title: '', hasChat: false,
@@ -333,10 +352,10 @@ async function refresh() {
     if (tabId != null) {
       // We're on a supported site but nothing answered — the tab predates the install.
       ui.scope.textContent = 'Reload this tab to start';
-      setStatus(`Refresh the ${LABEL[tabSite] || ''} page once and Throughline will pick it up.`);
+      quietStatus(`Refresh the ${LABEL[tabSite] || ''} page once and Throughline will pick it up.`);
     } else {
       ui.scope.textContent = 'Open a Gemini, ChatGPT or Claude chat to start';
-      setStatus('Throughline works on gemini.google.com, chatgpt.com and claude.ai.');
+      quietStatus('Throughline works on gemini.google.com, chatgpt.com and claude.ai.');
     }
     return;
   }
@@ -559,9 +578,13 @@ let listSig = '';
 
 function renderCarry() {
   const linked = live && state.carry;
-  ui.carryBox.hidden = !live;
+  // Always shown: saving or deleting an old chat's log works from any tab.
+  // Only bringing one in needs a chat open.
+  ui.carryBox.hidden = false;
   ui.carryLinked.hidden = !linked;
   ui.carryPick.hidden = !!linked;
+  ui.carryAway.hidden = live;
+  ui.carryPromptRow.hidden = !live;
   if (linked) {
     ui.carryText.textContent =
       `Continuing “${state.carry.title}” from ${LABEL[state.carry.provider] || 'another chat'}. ` +
@@ -613,14 +636,114 @@ function renderCarry() {
   }
   if (picked && !all.some((c) => c.cid === picked)) picked = '';
   const choice = all.find((c) => c.cid === picked);
+  if (!choice) confirming = '';
+  ui.chatActions.hidden = !choice || !!confirming;
+  ui.chatConfirm.hidden = !confirming;
+  ui.carryGo.hidden = !!confirming || !live;
   ui.carryGo.disabled = !choice;
   ui.carryGo.textContent = choice ? `Bring it here (${choice.count} exchanges)` : 'Pick a chat to bring here';
 }
+
+/* ------------------------------------------- saving and deleting a chat */
+
+let confirming = '';
+
+/**
+ * Build any stored chat's log right here in the panel, with the same builder
+ * the chat tabs use, so a chat can be recovered without opening it anywhere.
+ */
+async function buildLogFor(cid) {
+  const TL = window.__throughline;
+  const rec = await TL.store.loadChat(cid);
+  const stored = await TL.store.getSettings();
+  const site = rec.provider || 'gemini';
+  const prev = TL.site;
+  TL.site = { id: site, label: LABEL[site] || site };
+  try {
+    return TL.anchor.toFile(rec, stored, rec.title);
+  } finally {
+    TL.site = prev;
+  }
+}
+
+function downloadHere(text, name) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function saveChatLog(cid) {
+  const chat = chats.find((c) => c.cid === cid);
+  let built;
+  try {
+    built = await buildLogFor(cid);
+  } catch (err) {
+    setStatus('Could not build that log: ' + ((err && err.message) || 'unknown error'), 'bad');
+    return false;
+  }
+  if (!built || !built.count) {
+    setStatus('That chat has nothing logged to save.', 'bad');
+    return false;
+  }
+  // From a chat tab the page saves it, the same proven way as Save a copy;
+  // anywhere else the panel saves it itself.
+  const viaPage = live && (await ask('downloadText', { text: built.text, name: built.name }));
+  if (!(viaPage && viaPage.ok)) downloadHere(built.text, built.name);
+  setStatus(`Saved the log for “${chat ? chat.title : 'that chat'}” (${built.count} exchanges).`, 'good');
+  return true;
+}
+
+ui.chatSave.addEventListener('click', () => picked && saveChatLog(picked));
+
+ui.chatDelete.addEventListener('click', () => {
+  const chat = chats.find((c) => c.cid === picked);
+  if (!chat) return;
+  confirming = chat.cid;
+  ui.chatConfirmText.textContent =
+    `Delete Throughline's log for “${chat.title}” (${LABEL[chat.provider] || chat.provider}, ${chat.count} exchanges)? ` +
+    `This only removes Throughline's copy, never the chat on the site. But if you've already deleted the chat there, ` +
+    `this copy is the last one, so save it first if you might want it back.`;
+  renderCarry();
+  ui.chatConfirmCancel.focus();
+});
+
+ui.chatConfirmCancel.addEventListener('click', () => {
+  confirming = '';
+  renderCarry();
+  setStatus('Kept it.');
+});
+
+ui.chatConfirmSave.addEventListener('click', () => confirming && saveChatLog(confirming));
+
+ui.chatConfirmDelete.addEventListener('click', async () => {
+  const cid = confirming;
+  const chat = chats.find((c) => c.cid === cid);
+  if (!cid) return;
+  ui.chatConfirmDelete.disabled = true;
+  try {
+    await window.__throughline.store.dropChat(cid);
+    setStatus(`Deleted the log for “${chat ? chat.title : 'that chat'}”. If that chat is still open in a tab, it will start logging again.`, 'good');
+  } catch (err) {
+    setStatus('Could not delete it: ' + ((err && err.message) || 'unknown error'), 'bad');
+  }
+  ui.chatConfirmDelete.disabled = false;
+  confirming = '';
+  picked = '';
+  listSig = '';
+  await loadChats();
+  renderCarry();
+});
 
 ui.carryList.addEventListener('click', (e) => {
   const row = e.target.closest('button.chat');
   if (!row) return;
   picked = picked === row.dataset.cid ? '' : row.dataset.cid;
+  confirming = '';
   renderCarry();
 });
 ui.carryList.addEventListener('keydown', (e) => {
