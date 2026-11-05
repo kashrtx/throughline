@@ -126,8 +126,24 @@
    * filename, and as a last resort from visible "throughlin…" text beside the
    * message bubble, which is enough to know a checkpoint went with it.
    */
+  // A file picked from the ChatGPT library (with @ or from the menu) sits inline
+  // in the message text as a link, not as a card beside it.
+  const LIBRARY_LINK = '[data-prompt-link-href^="chatgpt-library-file:" i]';
+  const LIBRARY_MD = /\[([^\]\n]+)\]\(chatgpt-library-file:[^)\s]*\)/gi;
+  // Our own filenames, wherever ChatGPT keeps them in a message's details.
+  const ANCHOR_IN_JSON = /throughline-c\d+-[^"\\\s]*?\.(?:txt|md)/gi;
+
+  /** Close the gap left where an inline file was taken out of a sentence. */
+  function closeGaps(text) {
+    return String(text || '').replace(/(\S)[ \t]{2,}(?=\S)/g, '$1 ').replace(/[ \t]+$/gm, '');
+  }
+
   function fileNamesIn(el) {
     const names = [];
+    el.querySelectorAll(LIBRARY_LINK).forEach((n) => {
+      const name = (n.getAttribute('data-prompt-link-label') || n.textContent || '').trim();
+      if (name) names.push(name);
+    });
     el.querySelectorAll(SEL.fileCard).forEach((card) => {
       const titled = card.matches('[title]') ? card : card.querySelector('[title]');
       const name = (titled && titled.getAttribute('title')) || '';
@@ -161,8 +177,10 @@
   function readUser(unit) {
     const body = C.first(unit, SEL.userBody) || unit;
     const clone = body.cloneNode(true);
+    // Library files are listed as attachments, not left in the words.
+    clone.querySelectorAll(LIBRARY_LINK).forEach((n) => n.replaceWith(document.createTextNode(' ')));
     C.strip(clone, SEL.noise + ',' + SEL.fileCard);
-    const text = C.stripSpokenLabel(TL.htmlToMarkdown(clone));
+    const text = closeGaps(C.stripSpokenLabel(TL.htmlToMarkdown(clone)));
     return C.withAttachments(text, fileNamesIn(unit));
   }
 
@@ -416,7 +434,19 @@
         const files = (Array.isArray(meta.attachments) ? meta.attachments : [])
           .map((a) => (a && (a.name || a.file_name)) || '')
           .filter(Boolean);
-        cur = { id: msg.id, u: C.withAttachments(clean(partsText(msg.content)), files), m: '', files, parts: [] };
+        // Library files arrive as inline links in the text.
+        let said = partsText(msg.content);
+        said = String(said || '').replace(LIBRARY_MD, (_, label) => {
+          files.push(label.trim());
+          return ' ';
+        });
+        // Wherever else ChatGPT records a file (library references and the
+        // like), our own filename is enough to know a checkpoint went with it.
+        // Only the message's details are searched, never the words typed.
+        const details = JSON.stringify([meta, (msg.content.parts || []).filter((p) => p && typeof p === 'object')]);
+        for (const name of details.match(ANCHOR_IN_JSON) || []) files.push(name);
+        const unique = [...new Set(files)];
+        cur = { id: msg.id, u: C.withAttachments(closeGaps(clean(said)), unique), m: '', files: unique, parts: [] };
         turns.push(cur);
         continue;
       }

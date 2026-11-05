@@ -346,6 +346,12 @@ one object at the top. If a site changes its page, that's the only place to look
 
 ## What changed
 
+**4.2.1** Works with ChatGPT's file library. When you pick a file with @ or from
+the library, ChatGPT puts it inline in your message instead of as a card.
+Throughline now lists it as an attachment instead of logging its name as words,
+recognises a library copy of a log as a checkpoint (on the page and in ChatGPT's
+history), and won't attach a log while you already have one picked in the box.
+
 **4.2** Tap a chat in the Continue from another chat list to save its log or
 delete it, with a confirm step so nothing goes by accident. Saving works from any
 tab. Messages in the panel no longer get replaced by routine ones a second later.
