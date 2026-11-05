@@ -359,6 +359,17 @@
       // Top up from the server first; a stale anchor is a forgetful anchor. A
       // short window, so a reply regenerated a moment ago goes out as it is now.
       await syncHistory({ ttl: 6000 });
+      // The server records every file that was sent, so with fresh history in
+      // hand, look again. If a checkpoint already reached the chat (one the page
+      // didn't show us), attaching another would only be a duplicate.
+      if (automatic) {
+        statsStale = true;
+        if (counts().since < every()) {
+          TL.log.info('the server shows a checkpoint is already in the chat, not attaching another');
+          paint();
+          return { ok: false, reason: 'already in the chat' };
+        }
+      }
       const built = TL.anchor.toFile(rec, settings, rec.title);
       if (!built.count) return { ok: false, reason: 'nothing logged yet' };
 

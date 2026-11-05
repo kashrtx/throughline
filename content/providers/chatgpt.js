@@ -118,6 +118,14 @@
     return paired;
   }
 
+  const FILE_NAME = /^[^\s\\/][^\\/]{0,200}\.[a-z][a-z0-9]{0,5}$/i;
+
+  /**
+   * Files attached to a sent message. ChatGPT has drawn these several ways, so
+   * the name is taken from a card's title, from any label that reads like a
+   * filename, and as a last resort from visible "throughlin…" text beside the
+   * message bubble, which is enough to know a checkpoint went with it.
+   */
   function fileNamesIn(el) {
     const names = [];
     el.querySelectorAll(SEL.fileCard).forEach((card) => {
@@ -125,6 +133,24 @@
       const name = (titled && titled.getAttribute('title')) || '';
       if (name.trim()) names.push(name.trim());
     });
+    const bubble = C.first(el, SEL.userBody);
+    el.querySelectorAll('[title], [aria-label]').forEach((n) => {
+      if (bubble && bubble.contains(n)) return;
+      for (const attr of ['title', 'aria-label']) {
+        const v = (n.getAttribute(attr) || '').trim();
+        if (v && !/^remove\b/i.test(v) && FILE_NAME.test(v)) names.push(v);
+      }
+    });
+    if (!names.some((n) => C.ANCHOR_NAME.test(n))) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+        if (bubble && bubble.contains(t)) continue;
+        if (/throughlin/i.test(t.nodeValue)) {
+          names.push('throughline-checkpoint');
+          break;
+        }
+      }
+    }
     return [...new Set(names)];
   }
 

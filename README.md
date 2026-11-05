@@ -330,6 +330,11 @@ one object at the top. If a site changes its page, that's the only place to look
 
 ## What changed
 
+**4.1.3** Right before an automatic checkpoint, Throughline now checks the site's
+own history to see whether one was just sent. If the page didn't show the file on
+your last message, it won't attach another one. ChatGPT's sent file cards are also
+read in more of the ways ChatGPT draws them.
+
 **4.1.2** The duplicate upload protection from 4.1.1 now covers Gemini and Claude
 just as fully. Throughline also recognises its file when a site shows the name
 only as text next to the message box, which is how Claude draws its tiles.
