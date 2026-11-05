@@ -387,7 +387,19 @@
       const label = ((n.getAttribute('aria-label') || '') + ' ' + (n.getAttribute('title') || '')).toLowerCase();
       if (label.includes(stem)) return true;
     }
-    return false;
+    // Some tiles show the name only as text, often shortened in the middle
+    // ("throughlin…-exchanges"). Any such text around the composer counts as a
+    // Throughline file waiting. Text typed into the message box itself never does.
+    if (scope === document) return false;
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
+      acceptNode: (t) =>
+        /throughlin/i.test(t.nodeValue) &&
+        !(box && box.contains(t)) &&
+        !(t.parentElement && t.parentElement.closest(TRANSCRIPT + ', [contenteditable="true"], textarea'))
+          ? NodeFilter.FILTER_ACCEPT
+          : NodeFilter.FILTER_REJECT
+    });
+    return !!walker.nextNode();
   }
 
   TL.common = {

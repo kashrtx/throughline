@@ -330,6 +330,10 @@ one object at the top. If a site changes its page, that's the only place to look
 
 ## What changed
 
+**4.1.2** The duplicate upload protection from 4.1.1 now covers Gemini and Claude
+just as fully. Throughline also recognises its file when a site shows the name
+only as text next to the message box, which is how Claude draws its tiles.
+
 **4.1.1** Fixes ChatGPT attaching the log over and over. ChatGPT's new message
 box draws file tiles somewhere Throughline wasn't looking, so it thought every
 upload had failed and kept trying. It now finds them, also recognises its own file
