@@ -22,267 +22,279 @@
   };
 
 
+  const C = TL.common;
   function transferFor(file) {
     const dt = new DataTransfer();
     dt.items.add(file);
     return dt;
   }
 
-  // What we last put in the composer, so a second attempt can tell that the file
-  // is already sitting there even though the chip's label is unrecognisable.
-  let placed = { name: '', at: 0 };
+  let placed = null;
+  let inFlight = null;
+  const chips = () => TL.dom.pendingAttachments ? TL.dom.pendingAttachments() : [];
+  const namesFile = (value, name) => {
+    const label = String(value || '').toLowerCase();
+    const stem = name.replace(/\.[a-z0-9]+$/i, '').toLowerCase();
+    return label.includes(name.toLowerCase()) || label.includes(stem);
+  };
+  const namedInComposer = (name) => TL.dom.attachedFileNames().some((n) => namesFile(n, name)) || C.ourFileVisible(name);
 
-  function namedInComposer(name) {
-    return TL.dom.attachedFileNames().some((n) => n === name || n.includes(name));
+  function sameScope(scope) {
+    return location.pathname === scope.path && TL.dom.conversationId() === scope.chat &&
+      scope.editor.isConnected && (scope.uploadMenuOpen || TL.dom.composer() === scope.editor);
   }
 
-  /**
-   * Is our file already waiting in the composer?
-   *
-   * The composer shortens the middle of long filenames, so the visible label is
-   * no help. Instead: if we placed this exact file recently and something is
-   * still attached, it's ours.
-   */
   function alreadyAttached(name) {
-    if (namedInComposer(name)) return true;
-    if (TL.common.ourFileVisible(name)) return true;
-    const recent = placed.name === name && Date.now() - placed.at < 20 * 60 * 1000;
-    return recent && TL.dom.attachmentCount() > 0;
+    if (namedInComposer(name)) return !chips().some((n) => uploading(n) || failed(n));
+    // Track the actual tile, not merely "something is attached": a user may
+    // remove our anchor and then add a completely different file.
+    return !!(placed && placed.name === name && sameScope(placed.scope) &&
+      placed.tiles.some((tile) => tile.isConnected && !uploading(tile) && !failed(tile) && chips().includes(tile)));
   }
 
-  /**
-   * Wait for the number of attachments to grow.
-   *
-   * Uploading takes a moment, so this polls quickly rather than guessing a delay,
-   * and gives up in a few seconds so a dead route doesn't hold everything up.
-   */
+  const UNCONFIRMED = { unconfirmed: true };
+  const CANCELLED = { cancelled: true };
+  const uploading = (tile) => tile.matches('[aria-busy="true"], [data-state="uploading"], [data-state="pending"]') ||
+    !!tile.querySelector('[role="progressbar"], [aria-busy="true"]');
+  const failed = (tile) => tile.matches('[aria-invalid="true"], [data-state="error"], [data-state="failed"]') ||
+    !!tile.querySelector('[role="alert"]');
+
+  function landed(ctx) {
+    if (!sameScope(ctx.scope)) return false;
+    const pending = chips();
+    // A tile can appear as soon as upload begins. Do not claim completion
+    // while it is still a spinner or already showing an error.
+    if (pending.some((n) => failed(n) && C.chipNames([n]).some((v) => namesFile(v, ctx.file.name)))) return false;
+    if (pending.some(uploading)) return false;
+    if (namedInComposer(ctx.file.name)) return true;
+    const fresh = pending.filter((n) => !ctx.before.has(n) && !failed(n));
+    if (pending.length <= ctx.before.size || !fresh.length) return false;
+    const labels = C.chipNames(fresh);
+    // Truncated or unnamed tiles can confirm a new file; a different fully
+    // named file must never confirm our upload.
+    return !labels.some((v) => C.FILE_LIKE.test(v.trim())) || labels.some((v) => namesFile(v, ctx.file.name));
+  }
+
+  async function waitFor(ctx, ms) {
+    const until = Date.now() + ms;
+    do {
+      if (!sameScope(ctx.scope)) return CANCELLED;
+      if (landed(ctx)) return true;
+      await sleep(100);
+    } while (Date.now() < until);
+    return landed(ctx);
+  }
+
+  // Kept for callers inspecting attachment growth; internal routes use the
+  // snapshot above so they can also stop on navigation.
   async function grew(before, ms, name) {
     const until = Date.now() + ms;
-    while (Date.now() < until) {
-      if (landed(before, name)) return true;
+    do {
+      if ((name && namedInComposer(name)) || TL.dom.attachmentCount() > before) return true;
       await sleep(100);
-    }
+    } while (Date.now() < until);
     return false;
   }
 
-  /**
-   * Did the file arrive? Either the site's own tile count went up, or a tile
-   * labelled with our filename appeared. The second needs no knowledge of the
-   * site's layout, so it still works after a redesign.
-   */
-  let current = '';
-  function landed(before, name) {
-    return TL.dom.attachmentCount() > before || TL.common.ourFileVisible(name || current);
-  }
-
-  /**
-   * The page's file inputs, best guess first.
-   *
-   * Each site has several (photos only, camera, general files). Trying them
-   * blindly and waiting seconds on each is where delay comes from, so the site's
-   * own ranking goes first, the best gets the real wait and the rest a quick probe.
-   */
   function rankedInputs() {
-    return TL.dom.fileInputs().slice(0, 3);
+    return TL.dom.fileInputs().filter(C.takesText).slice(0, 3);
   }
 
-  async function viaFileInput(file, before) {
-    const inputs = rankedInputs();
-    for (let i = 0; i < inputs.length; i++) {
-      try {
-        const input = inputs[i];
-        input.files = transferFor(file).files;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        if (await grew(before, i === 0 ? 2500 : 400)) return 'file input';
-      } catch (_) {
-        /* some inputs refuse assignment; move on */
-      }
+  async function handToInput(input, ctx, how, afterDispatch) {
+    if (!sameScope(ctx.scope)) return CANCELLED;
+    try {
+      input.files = transferFor(ctx.file).files;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    } catch (_) {
+      return null;
     }
+    if (afterDispatch) await afterDispatch();
+    const result = await waitFor(ctx, 3500);
+    if (result === CANCELLED) return CANCELLED;
+    if (result) return how;
+    // Once a pending tile exists, a slow upload must not be retried elsewhere.
+    if (chips().some((n) => !ctx.before.has(n))) return UNCONFIRMED;
     return null;
   }
 
-  async function viaDrop(file, before) {
-    for (const zone of TL.dom.dropTargets().slice(0, 4)) {
-      const dt = transferFor(file);
-      const opts = { bubbles: true, cancelable: true, composed: true, dataTransfer: dt };
+  async function viaFileInput(ctx) {
+    // One well-ranked general input. Trying every picker is how one anchor
+    // becomes several uploads when processing is slow.
+    const input = rankedInputs()[0];
+    return input ? handToInput(input, ctx, 'file input') : null;
+  }
+
+  async function viaDrop(ctx) {
+    for (const zone of [...new Set(TL.dom.dropTargets())].slice(0, 4)) {
+      if (!sameScope(ctx.scope)) return CANCELLED;
       try {
+        const opts = { bubbles: true, cancelable: true, composed: true, dataTransfer: transferFor(ctx.file) };
         zone.dispatchEvent(new DragEvent('dragenter', opts));
         zone.dispatchEvent(new DragEvent('dragover', opts));
-        // A page that takes the file cancels the browser's own handling of the
-        // drop. If it did, the file is on its way even if we can't see a tile,
-        // so dropping it on the next target would only upload it again.
         const taken = !zone.dispatchEvent(new DragEvent('drop', opts));
-        if (await grew(before, taken ? 2500 : 700)) return 'drop';
-        if (taken) return UNCONFIRMED;
-      } catch (_) {
-        /* fall through */
-      }
+        const result = await waitFor(ctx, taken ? 3500 : 700);
+        if (result === CANCELLED) return CANCELLED;
+        if (result) return 'drop';
+        if (taken || chips().some((n) => !ctx.before.has(n))) return UNCONFIRMED;
+      } catch (_) { /* another route may be supported */ }
     }
     return null;
   }
 
-  async function viaPaste(file, before) {
-    const editor = TL.dom.composer();
-    // Some handlers listen on the editor, others on the document, so try both.
-    for (const target of [editor, document]) {
-      if (!target) continue;
-      try {
-        if (target === editor) editor.focus();
-        // Same as a drop: a cancelled paste means the page took the file.
-        const taken = !target.dispatchEvent(
-          new ClipboardEvent('paste', {
-            bubbles: true,
-            cancelable: true,
-            clipboardData: transferFor(file)
-          })
-        );
-        if (await grew(before, taken ? 2500 : 700)) return 'paste';
-        if (taken) return UNCONFIRMED;
-      } catch (_) {
-        /* fall through */
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Last resort: open the composer's upload menu, which is what causes Gemini to
-   * put a file input in the page, then hand the file to that input and close the
-   * menu again. Only the menu is opened — no file dialog is triggered.
-   */
-  async function viaUploadMenu(file, before) {
-    // Only Gemini needs this: its file input only exists once the menu is open.
-    const menu = TL.site && TL.site.uploadMenu;
-    if (!menu) return null;
-    const known = new Set(document.querySelectorAll('input[type="file"]'));
-    const opener = document.querySelector(menu);
-    if (!opener) return null;
+  async function viaPaste(ctx) {
+    if (!sameScope(ctx.scope)) return CANCELLED;
+    // The event bubbles to document. Dispatching there a second time duplicates
+    // a paste handled by a document listener.
     try {
-      opener.click();
-      await sleep(500);
-      const fresh = Array.from(document.querySelectorAll('input[type="file"]')).filter(
-        (i) => !known.has(i)
-      );
-      for (const input of fresh) {
-        try {
-          input.files = transferFor(file).files;
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-          input.dispatchEvent(new Event('change', { bubbles: true }));
-          if (await grew(before, 1500)) return 'upload menu';
-        } catch (_) {
-          /* try the next one */
-        }
-      }
-    } finally {
-      // Put the interface back how we found it.
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      document.body.click();
-    }
+      const editor = ctx.scope.editor;
+      editor.focus({ preventScroll: true });
+      const taken = !editor.dispatchEvent(new ClipboardEvent('paste', {
+        bubbles: true, cancelable: true, composed: true, clipboardData: transferFor(ctx.file)
+      }));
+      const result = await waitFor(ctx, taken ? 3500 : 700);
+      if (result === CANCELLED) return CANCELLED;
+      if (result) return 'paste';
+      if (taken || chips().some((n) => !ctx.before.has(n))) return UNCONFIRMED;
+    } catch (_) { /* synthetic clipboard events may be unavailable */ }
     return null;
   }
 
-  /**
-   * Put the file in the composer.
-   *
-   * Every route is confirmed by watching the composer for a chip naming the
-   * file, so a route that quietly does nothing falls through to the next one
-   * instead of being reported as a success. `tried` is returned so a failure can
-   * actually be diagnosed rather than guessed at.
-   *
-   * @returns {Promise<{ok: boolean, how?: string, tried?: string[]}>}
-   */
-  const ROUTES = { fileinput: viaFileInput, drop: viaDrop, paste: viaPaste, uploadmenu: viaUploadMenu };
-  let preferred = null; // whichever worked last time, remembered per site
-  // Gemini keeps the key it always had, so its learned route survives the update.
-  const routeKey = () => (TL.site && TL.site.id !== 'gemini' ? 'attachRoute:' + TL.site.id : 'attachRoute');
+  const OVERLAY = '.cdk-overlay-backdrop-showing, .cdk-overlay-pane mat-bottom-sheet-container, ' +
+    '.cdk-overlay-pane [role="menu"], .cdk-overlay-pane [role="dialog"]';
 
-  async function loadPreferred() {
+  async function closeMenus(ctx, existing) {
+    // Only dismiss the overlay this attempt opened. Leave the user's existing
+    // dialogs alone, and never close a menu after they have switched chats.
+    for (let i = 0; i < 3 && sameScope(ctx.scope); i++) {
+      const owned = Array.from(document.querySelectorAll(OVERLAY)).filter((n) => !existing.has(n) && C.visible(n));
+      if (!owned.length) return;
+      const backdrop = owned.find((n) => n.matches('.cdk-overlay-backdrop-showing'));
+      if (backdrop) backdrop.click();
+      else {
+        const esc = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true });
+        Object.defineProperty(esc, 'keyCode', { get: () => 27 });
+        Object.defineProperty(esc, 'which', { get: () => 27 });
+        owned[0].dispatchEvent(esc);
+      }
+      await sleep(100);
+    }
+  }
+
+  async function viaUploadMenu(ctx) {
+    const menu = TL.site && TL.site.uploadMenu;
+    const region = TL.dom.composerRegion();
+    if (!menu || !region) return null;
+    const opener = C.firstVisible(region, [menu]);
+    if (!opener || opener.disabled) return null;
+    const existing = new Set(Array.from(document.querySelectorAll(OVERLAY)).filter(C.visible));
+    if (existing.size) return null;
+    const known = new Set(document.querySelectorAll('input[type="file"]'));
+    try {
+      if (!sameScope(ctx.scope)) return CANCELLED;
+      // CDK marks the background app aria-hidden while its sheet is open.
+      // Keep this original connected editor as the owner until we dismiss it.
+      ctx.scope.uploadMenuOpen = true;
+      opener.click();
+      // Retain the 4.2.3 sheet fix: wait for lazily created, text-capable inputs,
+      // including those in Google's overlay container on narrow screens.
+      for (let waited = 0; waited < 2000; waited += 100) {
+        await sleep(100);
+        if (!sameScope(ctx.scope)) return CANCELLED;
+        if (landed(ctx)) return 'upload menu';
+        const inputs = TL.dom.fileInputs().filter(C.takesText).filter((n) =>
+          !known.has(n) || n.closest('.cdk-overlay-container'));
+        if (inputs.length) return await handToInput(inputs[0], ctx, 'upload menu', () => closeMenus(ctx, existing));
+      }
+      return null;
+    } finally {
+      await closeMenus(ctx, existing);
+      ctx.scope.uploadMenuOpen = false;
+    }
+  }
+
+  const ROUTES = { fileinput: viaFileInput, drop: viaDrop, paste: viaPaste, uploadmenu: viaUploadMenu };
+  let preferred = null;
+  const routeKey = () => TL.site && TL.site.id !== 'gemini' ? 'attachRoute:' + TL.site.id : 'attachRoute';
+  const preferredReady = (async () => {
     try {
       const got = await EXT.storage.local.get(routeKey());
-      const name = got[routeKey()];
-      if (name && ROUTES[name]) preferred = name;
-    } catch (_) {
-      /* nothing saved yet */
-    }
-  }
+      if (ROUTES[got[routeKey()]]) preferred = got[routeKey()];
+    } catch (_) { /* no remembered route */ }
+  })();
 
   function order() {
-    const names = Object.keys(ROUTES);
-    if (!preferred) return names;
+    const own = (TL.site && TL.site.attachOrder) || [];
+    const names = [...new Set([...own, ...Object.keys(ROUTES)])].filter((n) => ROUTES[n]);
+    // Gemini's swallowed drop/paste must not override its native upload sheet.
+    if (!preferred || (own.includes('uploadmenu') && !own.includes(preferred))) return names;
     return [preferred, ...names.filter((n) => n !== preferred)];
   }
 
-  // A route's way of saying "the page took the file, but I can't see it".
-  const UNCONFIRMED = { unconfirmed: true };
-
-  async function attach(file) {
-    const log = TL.log;
-    if (alreadyAttached(file.name)) {
-      log.info('already in the composer, leaving it alone', file.name);
-      return { ok: true, how: 'already there' };
-    }
-
-    const before = TL.dom.attachmentCount();
+  async function runAttach(file) {
+    const editor = TL.dom.composer();
+    if (!editor) return { ok: false, reason: 'no message box on this page' };
+    const scope = { editor, path: location.pathname, chat: TL.dom.conversationId() };
+    await preferredReady;
+    if (!sameScope(scope)) return { ok: false, cancelled: true, reason: 'chat changed' };
+    if (alreadyAttached(file.name)) return { ok: true, how: 'already there' };
+    if (namedInComposer(file.name)) return { ok: false, unconfirmed: true, tried: [], reason: 'existing upload is not ready' };
+    const ctx = { file, scope, before: new Set(chips()) };
     const tried = [];
-    current = file.name;
-    log.start('attach');
-
-    const succeeded = async (how, name) => {
-      placed = { name: file.name, at: Date.now() };
-      if (name && name !== preferred) {
-        preferred = name;
-        try {
-          await EXT.storage.local.set({ [routeKey()]: name });
-        } catch (_) {
-          /* not important enough to fail over */
-        }
+    const cancelled = () => ({ ok: false, cancelled: true, reason: 'chat changed', tried });
+    TL.log.start('attach');
+    const succeeded = async (how, route) => {
+      placed = { name: file.name, scope, tiles: chips().filter((n) => !ctx.before.has(n)) };
+      if (route && route !== preferred) {
+        preferred = route;
+        try { await EXT.storage.local.set({ [routeKey()]: route }); } catch (_) { /* optional */ }
       }
-      log.done('attach', `attached via ${how}`, { file: file.name, tried });
-      return { ok: true, how, tried, ms: log.since('attach') };
+      if (!sameScope(scope)) return cancelled();
+      TL.log.done('attach', `attached via ${how}`, { file: file.name, tried });
+      return { ok: true, how, tried, ms: TL.log.since('attach') };
     };
-
-    for (const name of order()) {
-      // A slow upload may have landed after the previous route gave up. Check
-      // before firing another, or the same file goes up twice and Gemini rejects
-      // the duplicate.
-      if (landed(before, file.name)) return succeeded('a moment later', tried[0]);
-
-      const how = await ROUTES[name](file, before);
-      tried.push(name);
-      if (how === UNCONFIRMED) {
-        // Give it a last moment to show, then stop: trying another route now
-        // would only upload a second copy.
-        if (await grew(before, 3000, file.name)) return succeeded(name, name);
-        log.warn('the page took the file but no tile appeared; not trying again', { file: file.name, route: name });
+    for (const route of order()) {
+      if (!sameScope(scope)) return cancelled();
+      if (landed(ctx)) return succeeded('a moment later', tried[tried.length - 1]);
+      tried.push(route);
+      let result;
+      try { result = await ROUTES[route](ctx); }
+      catch (err) {
+        TL.log.warn('attachment route failed', { route, reason: String(err && err.message) });
+        result = chips().some((n) => !ctx.before.has(n)) ? UNCONFIRMED : null;
+      }
+      if (result === CANCELLED || !sameScope(scope)) return cancelled();
+      if (result === UNCONFIRMED) {
+        if (route === preferred) {
+          preferred = null;
+          try { await EXT.storage.local.remove(routeKey()); } catch (_) { /* optional */ }
+        }
+        const late = await waitFor(ctx, 4000);
+        if (late === CANCELLED) return cancelled();
+        if (late) return succeeded(route, route);
         return { ok: false, unconfirmed: true, tried };
       }
-      if (how) {
-        tried.pop();
-        return succeeded(how, name);
-      }
+      if (result) return succeeded(result, route);
     }
-
-    // Everything has fired; give the uploads a final chance to land.
-    if (await grew(before, 4000, file.name)) return succeeded('a moment later', tried[0]);
-    log.warn('could not attach', { file: file.name, tried });
+    const late = await waitFor(ctx, 2000);
+    if (late === CANCELLED) return cancelled();
+    if (late) return succeeded('a moment later', tried[tried.length - 1]);
     return { ok: false, tried };
   }
 
-  loadPreferred();
-
-  /**
-   * Is our file the one waiting in the composer right now? Only for display:
-   * the counting never relies on it, since a file can still be taken off.
-   */
-  function waiting() {
-    if (placed.name && TL.common.ourFileVisible(placed.name)) return true;
-    return !!placed.name && Date.now() - placed.at < 20 * 60 * 1000 && TL.dom.attachmentCount() > 0;
+  function attach(file) {
+    if (inFlight) return inFlight.name === file.name ? inFlight.promise : Promise.resolve({ ok: false, reason: 'busy' });
+    const promise = runAttach(file).finally(() => { inFlight = null; });
+    inFlight = { name: file.name, promise };
+    return promise;
   }
 
-  /** Forget what we placed — used once the message has been sent. */
+  function waiting() {
+    return !chips().some((n) => uploading(n) || failed(n)) && (C.ourFileVisible() || !!(placed && alreadyAttached(placed.name)));
+  }
+
   function forgetPlaced() {
-    placed = { name: '', at: 0 };
+    placed = null;
   }
 
   /* --------------------------------------------------- typing a prompt */

@@ -34,6 +34,7 @@
   let cid = null;     // storage key for this chat
   let rawId = null;   // the site's own id, which its history endpoint wants
   let rec = null;
+  let chatGeneration = 0; // changes even when a later navigation returns to this chat
   let dirty = false;
   let attaching = false;
   let backfilling = false;
@@ -86,6 +87,7 @@
     const raw = TL.dom.conversationId();
     const id = raw ? SITE.storageKey(raw) : PENDING;
     if (id === cid) return;
+    chatGeneration++;
     if (dirty && cid && rec) await persist();
 
     // A fresh chat starts life without an id; carry those turns over once it lands.
@@ -119,6 +121,9 @@
     statsStale = true;
     historyTries = 0;
     autoPaused = false;
+    lastAttemptAt = 0;
+    failedAttempts = 0;
+    TL.attach.forgetPlaced();
     paint();
     if (cid !== PENDING) syncHistory({});
   }
@@ -317,6 +322,20 @@
 
   const tick = debounce(check, SETTLE_MS);
 
+  // An async operation belongs to the chat that requested it. The address can
+  // change before the debounced page check has loaded that chat, so checking
+  // only cid is not enough. A generation also catches leaving and returning.
+  function chatScope() {
+    const key = cid;
+    const raw = rawId;
+    const path = location.pathname;
+    const generation = chatGeneration;
+    return () => key === cid && raw === rawId && generation === chatGeneration &&
+      path === location.pathname && raw === TL.dom.conversationId();
+  }
+
+  const chatChanged = () => ({ ok: false, cancelled: true, reason: 'chat changed' });
+
   /* ---------------------------------------------------------------- history */
 
   let historyBusy = false;
@@ -335,13 +354,15 @@
     const fresh = rec.historyAt && Date.now() - rec.historyAt < (ttl || HISTORY_TTL);
     if (fresh && !force) return { ok: true, cached: true, count: (rec.history || []).length };
 
+    const stillHere = chatScope();
+    if (!stillHere()) return chatChanged();
     historyBusy = true;
     try {
       TL.log.start('history');
       // The chat may have changed while we waited; only the one asked about counts.
       const asked = cid;
       const got = await TL.history.fetchAll(rawId, report);
-      if (asked !== cid) return { ok: false, reason: 'chat changed' };
+      if (!stillHere()) return chatChanged();
       if (got.ok && Array.isArray(got.turns) && got.turns.length) {
         if (got.title && (!rec.title || rec.title === 'Untitled chat')) rec.title = got.title;
         historyTries = 0;
@@ -353,9 +374,11 @@
         rec.historyComplete = !!got.complete;
         rec.historyAt = Date.now();
         statsStale = true;
-        await TL.store.saveHistory(cid, got.turns, got.complete);
+        await TL.store.saveHistory(asked, got.turns, got.complete);
+        if (!stillHere()) return chatChanged();
         dirty = true;
         await persist();
+        if (!stillHere()) return chatChanged();
         paint();
         return { ok: true, count: got.turns.length, complete: !!got.complete };
       }
@@ -370,7 +393,7 @@
       // keep trying for a while — the page may still have been booting.
       if (++historyTries <= HISTORY_RETRIES) {
         const wait = 2000 * historyTries;
-        setTimeout(() => syncHistory({ force: true }), wait);
+        setTimeout(() => { if (stillHere()) syncHistory({ force: true }); }, wait);
       }
       return { ok: false, reason: rec.historyError };
     } finally {
@@ -417,11 +440,14 @@
 
   async function placeAnchor({ automatic, reason }) {
     if (attaching || !rec) return { ok: false, reason: 'busy' };
+    const stillHere = chatScope();
+    if (!stillHere()) return chatChanged();
     attaching = true;
     try {
       // Another tab on the same chat may have anchored since we last looked.
       if (automatic && cid) {
         const onDisk = await TL.store.loadChat(cid);
+        if (!stillHere()) return chatChanged();
         if (onDisk.anchoredOn && onDisk.anchoredOn > (rec.anchoredOn || 0)) {
           rec.anchoredOn = onDisk.anchoredOn;
           rec.anchoredTotal = onDisk.anchoredTotal;
@@ -432,6 +458,7 @@
       // Top up from the server first; a stale anchor is a forgetful anchor. A
       // short window, so a reply regenerated a moment ago goes out as it is now.
       await syncHistory({ ttl: 6000 });
+      if (!stillHere()) return chatChanged();
       // The server records every file that was sent, so with fresh history in
       // hand, look again. If a checkpoint already reached the chat (one the page
       // didn't show us), attaching another would only be a duplicate.
@@ -451,6 +478,8 @@
       }
 
       const result = await TL.attach.attach(built.file);
+      if (!stillHere()) return chatChanged();
+      if (result.cancelled) return result;
       if (result.ok) {
         autoPaused = false;
         failedAttempts = 0;
@@ -462,6 +491,7 @@
         statsStale = true;
         dirty = true;
         await persist();
+        if (!stillHere()) return chatChanged();
         paint();
         TL.log.info(`checkpoint ${built.checkpoint} on your next message`, {
           file: built.name, exchanges: built.count, via: result.how, ms: result.ms
@@ -516,7 +546,11 @@
   async function carryFrom(fromKey) {
     if (!rec) return { ok: false, reason: 'not ready' };
     if (!fromKey || fromKey === cid) return { ok: false, reason: 'pick a different chat' };
+    const stillHere = chatScope();
+    if (!stillHere()) return chatChanged();
+    const destination = cid;
     const src = await TL.store.loadChat(fromKey);
+    if (!stillHere()) return chatChanged();
     // Its own earlier chat comes too, so a chain of moves keeps the whole story.
     const own = TL.anchor.source(src).turns.map((t) => ({ u: t.u || '', m: t.m || '' }));
     const turns = (src.carried || []).map((t) => ({ u: t.u || '', m: t.m || '' })).concat(own);
@@ -531,28 +565,35 @@
     rec.carried = turns;
     // The story's notes come with it, unless this chat already has its own.
     if (src.notes && !(rec.notes || '').trim()) rec.notes = src.notes;
-    await TL.store.saveCarry(cid, turns);
+    await TL.store.saveCarry(destination, turns);
+    if (!stillHere()) return chatChanged();
     statsStale = true;
     dirty = true;
     await persist();
+    if (!stillHere()) return chatChanged();
     TL.log.info('continuing from another chat', { from: fromKey, site: rec.carry.provider, exchanges: turns.length });
     return placeAnchor({ automatic: false, reason: 'carry' });
   }
 
   async function dropCarry() {
     if (!rec) return { ok: false };
+    const stillHere = chatScope();
+    if (!stillHere()) return chatChanged();
     rec.carry = null;
     rec.carried = [];
     if (cid) await TL.store.dropCarry(cid);
+    if (!stillHere()) return chatChanged();
     dirty = true;
     await persist();
-    return { ok: true };
+    return stillHere() ? { ok: true } : chatChanged();
   }
 
   /* --------------------------------------------------------------- backfill */
 
   async function backfill(report) {
     if (backfilling) return { ok: false, reason: 'already running' };
+    const stillHere = chatScope();
+    if (!stillHere()) return chatChanged();
     const scroller = TL.dom.scroller();
     if (!scroller) return { ok: false, reason: 'no chat open' };
     backfilling = true;
@@ -563,7 +604,9 @@
       for (let pass = 0; pass < 250; pass++) {
         scroller.scrollTop = 0;
         await sleep(650);
+        if (!stillHere()) return chatChanged();
         await readPage();
+        if (!stillHere()) return chatChanged();
         const total = rec.order.length;
         report && report(total);
         if (total === previous) {
@@ -574,11 +617,14 @@
         previous = total;
       }
       await persist();
+      if (!stillHere()) return chatChanged();
       return { ok: true, total: rec.order.length };
     } finally {
-      scroller.scrollTop = resting || scroller.scrollHeight;
+      // Sites reuse their scroll container between chats. Do not move the new
+      // conversation after the old crawl has been cancelled.
+      if (stillHere() && scroller.isConnected) scroller.scrollTop = resting || scroller.scrollHeight;
       backfilling = false;
-      paint();
+      if (stillHere()) paint();
     }
   }
 
@@ -711,6 +757,7 @@
         case 'backfill': {
           // Ask the server first; only crawl the page if that route is shut.
           const viaServer = await syncHistory({ force: true });
+          if (viaServer.cancelled) { reply(viaServer); break; }
           if (viaServer.ok) {
             reply({ ok: true, total: viaServer.count, complete: viaServer.complete, how: 'server' });
             break;

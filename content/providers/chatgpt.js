@@ -71,12 +71,12 @@
   function stopVisible() {
     const region = composerRegion();
     const scope = region || document;
-    return !!scope.querySelector(SEL.stop);
+    return Array.from(scope.querySelectorAll(SEL.stop)).some(C.visible);
   }
 
   /** A turn whose own state says it is still being written. */
   function turnStreaming(turn) {
-    const flag = turn.querySelector(SEL.turnState);
+    const flag = turn.matches(SEL.turnState) ? turn : turn.querySelector(SEL.turnState);
     const state = flag ? flag.getAttribute('data-talvt-turn-state') || '' : '';
     return /(stream|pend|progress|generat|running|loading|thinking|working)/i.test(state);
   }
@@ -93,9 +93,13 @@
           const label = turn.querySelector(SEL.userRoleLabel);
           if (label && label.nextElementSibling) user = [label.nextElementSibling];
         }
-        const model = Array.from(turn.querySelectorAll(SEL.assistantMsg))
-          // A message nested in another counts once.
-          .filter((el, _, all) => !all.some((o) => o !== el && o.contains(el)));
+        // Rollouts can add the turn wrapper before replacing the older
+        // role-tagged message bodies. Keep reading those during the transition.
+        if (!user.length) user = Array.from(turn.querySelectorAll('[data-message-author-role="user"]'));
+        let model = Array.from(turn.querySelectorAll(SEL.assistantMsg));
+        if (!model.length) model = Array.from(turn.querySelectorAll('[data-message-author-role="assistant"]'));
+        // A message nested in another counts once.
+        model = model.filter((el, _, all) => !all.some((o) => o !== el && o.contains(el)));
         const last = i === turns.length - 1;
         return {
           id: turn.getAttribute('data-turn-key'),
@@ -223,7 +227,7 @@
   /* ---------------------------------------------------------- the composer */
 
   function composer() {
-    return C.first(document, SEL.composer);
+    return C.firstVisible(document, SEL.composer);
   }
 
   /**
@@ -236,38 +240,44 @@
    */
   function composerRegion() {
     const box = composer();
-    for (const sel of SEL.composerRegion) {
-      const form = document.querySelector(sel);
-      if (form && (!box || form.contains(box))) return form;
-    }
     if (!box) return null;
+    for (const sel of SEL.composerRegion) {
+      const form = box.closest(sel);
+      if (form) return form;
+    }
     const form = box.closest('form');
     if (form) return form;
-    const body = box.closest('[data-composer-body]');
-    if (body) return body;
-    for (let node = box.parentElement, i = 0; node && i < 12; node = node.parentElement, i++) {
+    // The typing row can be a sibling of the attachments area. Do not stop at
+    // data-composer-body before checking their shared layout container.
+    for (let node = box.parentElement, i = 0; node && node !== document.body && i < 12; node = node.parentElement, i++) {
       if (node.querySelector('[data-composer-attachments]')) return node;
+      if (node.matches('[data-composer-layout]')) return node;
     }
-    return box.closest('[data-composer-layout]');
+    return box.closest('[data-composer-layout], [data-composer-body]');
   }
 
   function dropTargets() {
-    return [composerRegion(), composer(), document.querySelector('main'), document.body].filter(Boolean);
+    return [...new Set([composerRegion(), composer(), document.querySelector('main'), document.body].filter(Boolean))];
   }
 
-  /** The general "Attach files" input first; camera and photo-only inputs last. */
+  /** General file pickers, scoped to this composer when they have an owner. */
   function fileInputs() {
+    const box = composer();
+    if (!box) return [];
     const region = composerRegion();
     return Array.from(document.querySelectorAll('input[type="file"]'))
+      .filter((input) => {
+        if (!C.takesText(input)) return false;
+        const owner = input.closest('form, fieldset, [data-composer-layout], [data-composer-body]');
+        return !owner || owner.contains(box) || !!(region && region.contains(input));
+      })
       .map((input) => {
         const accept = (input.getAttribute('accept') || '').toLowerCase();
         const label = (input.getAttribute('aria-label') || '').toLowerCase();
         let score = 0;
         if (/attach files|upload files|add files/.test(label)) score += 8;
         if (!accept) score += 4;
-        else if (/image|video/.test(accept) && !/text|\*/.test(accept)) score -= 6;
-        if (input.hasAttribute('capture')) score -= 10;
-        if (region && region.contains(input)) score += 2;
+        if (region && region.contains(input)) score += 12;
         if (input.multiple) score += 1;
         return { input, score };
       })
@@ -294,8 +304,7 @@
         '[class*="group/resource-card"]',
         '[class*="resource-card"]',
         '[data-testid*="attachment" i]',
-        '[data-testid*="file-tile" i]',
-        'button[aria-label^="Remove" i]'
+        '[data-testid*="file-tile" i]'
       ],
       normaliseChip
     );

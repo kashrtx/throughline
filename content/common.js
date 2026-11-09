@@ -43,6 +43,28 @@
     return null;
   };
 
+  /** Ignore stale, hidden editors and tiles left behind by a responsive layout. */
+  function visible(el) {
+    if (!el || !el.isConnected || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+    const style = getComputedStyle(el);
+    return style.display !== 'none' && style.visibility !== 'hidden' && style.visibility !== 'collapse' && el.getClientRects().length > 0;
+  }
+
+  function firstVisible(root, selectors) {
+    for (const sel of selectors) {
+      const found = Array.from(root.querySelectorAll(sel)).find(visible);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  /** File inputs may be hidden; their accept list must allow our plain text file. */
+  function takesText(input) {
+    if (!input || input.disabled || input.matches(':disabled') || input.hasAttribute('capture')) return false;
+    const accept = (input.getAttribute('accept') || '').toLowerCase().trim();
+    return !accept || accept.split(',').some((part) => ['.txt', 'text/plain', 'text/*', '*/*'].includes(part.trim()));
+  }
+
   /** Remove every match of a selector from a cloned subtree. */
   function strip(clone, selector) {
     if (selector) clone.querySelectorAll(selector).forEach((n) => n.remove());
@@ -185,7 +207,7 @@
     const found = new Set();
     for (const sel of selectors) {
       region.querySelectorAll(sel).forEach((n) => {
-        if (inEditor(n)) return;
+        if (inEditor(n) || !visible(n)) return;
         const chip = normalise ? normalise(n) : n;
         if (chip && !inEditor(chip)) found.add(chip);
       });
@@ -194,7 +216,7 @@
     // label reads like a filename. Interface controls never do.
     if (!found.size) {
       region.querySelectorAll('[title], [aria-label], span, div').forEach((n) => {
-        if (inEditor(n) || n.children.length > 2 || n.closest(NOT_A_CHIP)) return;
+        if (!visible(n) || inEditor(n) || n.children.length > 2 || n.closest(NOT_A_CHIP)) return;
         const label = (n.getAttribute('title') || '').trim() || (n.children.length ? '' : (n.textContent || '').trim());
         if (!label || !FILE_LIKE.test(label)) return;
         const chip = (normalise && normalise(n)) || n;
@@ -365,44 +387,35 @@
    * @param {string} [name]  a specific file; any Throughline file if omitted
    */
   function ourFileVisible(name) {
-    // Sites rename duplicates ("…exchanges(1).txt"), so match on the stem.
+    const box = TL.dom && TL.dom.composer && TL.dom.composer();
+    const region = TL.dom && TL.dom.composerRegion && TL.dom.composerRegion();
+    if (!box || !region) return false;
     const stem = String(name || 'throughline-').replace(/\.[a-z0-9]+$/i, '').toLowerCase();
     if (!stem) return false;
-    // Look only around the composer: start at the text box and climb while the
-    // ancestor holds no messages. A file already sent sits in the transcript and
-    // must never look like one waiting to go.
-    let scope = document;
-    const box = TL.dom && TL.dom.composer && TL.dom.composer();
-    if (box) {
-      let node = box;
-      for (let i = 0; i < 16 && node.parentElement && node.parentElement !== document.body; i++) {
-        if (node.parentElement.querySelector(TRANSCRIPT)) break;
-        node = node.parentElement;
-      }
-      scope = node;
-    }
-    const nodes = scope.querySelectorAll('[aria-label*="throughline-" i], [title*="throughline-" i]');
-    for (const n of nodes) {
-      if (n.closest(TRANSCRIPT)) continue;
+    const outsideEditor = (n) => visible(n) && !box.contains(n) && !n.closest(TRANSCRIPT + ', [contenteditable="true"], textarea');
+    for (const n of region.querySelectorAll('[aria-label], [title]')) {
+      if (!outsideEditor(n)) continue;
       const label = ((n.getAttribute('aria-label') || '') + ' ' + (n.getAttribute('title') || '')).toLowerCase();
       if (label.includes(stem)) return true;
     }
-    // Some tiles show the name only as text, often shortened in the middle
-    // ("throughlin…-exchanges"). Any such text around the composer counts as a
-    // Throughline file waiting. Text typed into the message box itself never does.
-    if (scope === document) return false;
-    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
-      acceptNode: (t) =>
-        /throughlin/i.test(t.nodeValue) &&
-        !(box && box.contains(t)) &&
-        !(t.parentElement && t.parentElement.closest(TRANSCRIPT + ', [contenteditable="true"], textarea'))
-          ? NodeFilter.FILTER_ACCEPT
-          : NodeFilter.FILTER_REJECT
+    // A full text label can identify a specific file. Truncated names only
+    // establish that some anchor is present, never that it is the requested one.
+    const walker = document.createTreeWalker(region, NodeFilter.SHOW_TEXT, {
+      acceptNode: (t) => {
+        const value = String(t.nodeValue || '').toLowerCase();
+        const matches = name ? value.includes(stem) : /throughlin(?:e-|[.…])/.test(value);
+        return matches && t.parentElement && outsideEditor(t.parentElement)
+          ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+      }
     });
     return !!walker.nextNode();
   }
 
   TL.common = {
+    FILE_LIKE,
+    visible,
+    firstVisible,
+    takesText,
     ourFileVisible,
     tidyReply,
     unwrapLayout,

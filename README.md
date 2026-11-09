@@ -39,6 +39,9 @@ big piece of writing, anything where forgetting an early decision costs you.
 
 ### Chrome, Brave, Edge and other Chromium browsers
 
+Download the Chrome ZIP from [Releases](https://github.com/kashrtx/throughline/releases)
+and extract it first, or use the source folder from this repo.
+
 1. Open your browser's extensions page (`chrome://extensions`,
    `brave://extensions` or `edge://extensions`).
 2. Turn on **Developer mode** in the top right corner.
@@ -57,8 +60,12 @@ see it resync each one.
 
 ### Firefox
 
-Use the `firefox` branch of this repo. Its `FIREFOX.md` walks through a quick
-test install, a permanent signed install, and Android.
+Download the Firefox ZIP from [Releases](https://github.com/kashrtx/throughline/releases).
+For a temporary test install, extract it, open `about:debugging`, choose
+**This Firefox → Load Temporary Add-on**, and select `manifest.json`.
+A permanent install needs Mozilla signing; the release ZIP is unsigned.
+Both browser packages now come from the same source on `main`.
+See [building and releasing](docs/RELEASING.md) for signing and release details.
 
 ### Updating
 
@@ -336,7 +343,9 @@ content/
 popup/
   prompts.js               every starter prompt, all the wording in one place
   popup.html, .js, .css    the panel
-tools/                     the Firefox packaging script (on the firefox branch)
+scripts/                   validation and Chrome/Firefox packaging
+tests/                     browser regressions and package checks
+.github/workflows/         checks and releases for both browsers
 ```
 
 Everything specific to one site lives in its provider file, with its selectors in
@@ -345,6 +354,22 @@ one object at the top. If a site changes its page, that's the only place to look
 ---
 
 ## What changed
+
+**4.2.3** Works with Gemini's new upload sheet on phones. The upload menu is now
+a sheet that slides up from the bottom; Throughline hands the file to the right
+picker in it (never the camera or photo ones) and closes the sheet again instead
+of leaving it over the message box.
+
+ChatGPT and Claude now use the visible message box and ignore hidden controls,
+photo-only pickers and removable tool buttons. Attachments are checked beside
+the current message box, with uploads still processing kept out of the success
+state. Switching chats cancels any attachment or history work for the old chat.
+Concurrent attachment requests share one upload; an uncertain upload pauses
+instead of trying another route and risking a second copy.
+
+Chrome and Firefox packages are built from one source and tested in both browser
+engines. Version tags create a GitHub release with both ZIPs and checksums;
+[release instructions](docs/RELEASING.md) cover local builds and Firefox signing.
 
 **4.2.2** Lighter and steadier for daily use. Each new message now saves a few
 kilobytes instead of rewriting the whole chat (in a 400-exchange chat that was

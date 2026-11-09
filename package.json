@@ -1,0 +1,13 @@
+{
+  "name": "throughline",
+  "version": "4.2.3",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "check": "node scripts/check.mjs",
+    "build": "python3 scripts/build.py"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0"
+  }
+}

@@ -116,9 +116,9 @@
   }
 
   function isStreaming() {
-    if (document.querySelector('[data-is-streaming="true"]')) return true;
+    if (Array.from(document.querySelectorAll('[data-is-streaming="true"]')).some(C.visible)) return true;
     const region = composerRegion();
-    return !!(region && region.querySelector(SEL.stop));
+    return !!(region && Array.from(region.querySelectorAll(SEL.stop)).some(C.visible));
   }
 
   function scroller() {
@@ -129,28 +129,39 @@
   /* ---------------------------------------------------------- the composer */
 
   function composer() {
-    return C.first(document, SEL.composer);
+    return C.firstVisible(document, SEL.composer);
   }
 
   function composerRegion() {
-    const direct = C.first(document, SEL.composerRegion);
-    if (direct) return direct;
     const box = composer();
-    return (box && box.closest('fieldset')) || null;
+    if (!box) return null;
+    for (const selector of SEL.composerRegion) {
+      const direct = box.closest(selector);
+      if (direct) return direct;
+    }
+    return box.closest('fieldset, form');
   }
 
   function dropTargets() {
-    return [composerRegion(), composer(), document.querySelector('main'), document.body].filter(Boolean);
+    return [...new Set([composerRegion(), composer(), document.querySelector('main'), document.body].filter(Boolean))];
   }
 
   function fileInputs() {
+    const box = composer();
+    if (!box) return [];
+    const region = composerRegion();
     return Array.from(document.querySelectorAll('input[type="file"]'))
+      .filter((input) => {
+        if (!C.takesText(input)) return false;
+        const owner = input.closest('form, fieldset, [data-cds="ChatComposer"]');
+        return !owner || owner.contains(box) || !!(region && region.contains(input));
+      })
       .map((input) => {
         const accept = (input.getAttribute('accept') || '').toLowerCase();
         let score = 0;
         if (input.matches('[data-testid="file-upload"]')) score += 10;
         if (!accept) score += 3;
-        else if (/image/.test(accept) && !/text|\*/.test(accept)) score -= 5;
+        if (region && region.contains(input)) score += 12;
         if (input.multiple) score += 1;
         return { input, score };
       })
@@ -174,8 +185,7 @@
         '[data-cds="MessageAttachmentsFile"]',
         '[data-cds*="AttachmentFile"]',
         '[data-cds*="FileTile"]',
-        '[data-testid*="attachment" i]',
-        'button[aria-label^="Remove" i]'
+        '[data-testid*="attachment" i]'
       ],
       normaliseChip
     );

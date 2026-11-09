@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Throughline — memory keeper for Gemini, ChatGPT & Claude",
-  "version": "4.2.2",
-  "description": "Logs your chat on Gemini, ChatGPT and Claude and quietly re-attaches it as a file, so long conversations stop losing the thread. Includes starter prompts for roleplay and work.",
+  "version": "4.2.3",
+  "description": "Keeps a local chat log for Gemini, ChatGPT and Claude, then reattaches it as a memory anchor to keep long chats on track.",
   "author": "Kaushal Bhingaradia",
   "permissions": [
     "storage",

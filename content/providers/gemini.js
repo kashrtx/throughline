@@ -226,69 +226,25 @@
   }
 
   function dropTargets() {
-    const found = [];
-    for (const s of SEL.dropZones) {
-      document.querySelectorAll(s).forEach((n) => found.push(n));
-    }
-    found.push(document.body);
-    return found;
+    return [...new Set([composerRegion(), composer(), document.body].filter(Boolean))];
   }
 
   function composer() {
-    return document.querySelector(SEL.composerEditor);
+    return C.firstVisible(document, [SEL.composerEditor]);
   }
 
   /** The composer area, where a pending attachment shows up. */
   function composerRegion() {
-    return (
-      document.querySelector('input-container') ||
-      document.querySelector('input-area-v2') ||
-      document.querySelector('.input-area-container') ||
-      null
-    );
+    const box = composer();
+    return box && box.closest('input-container, input-area-v2, .input-area-container');
   }
 
-  function insideHistory(el) {
-    const history = scroller();
-    return !!(history && history.contains(el));
-  }
-
-  /**
-   * Files attached to the message you are about to send.
-   *
-   * Deliberately scoped to the composer. Past messages in the conversation also
-   * render file chips, and counting those made the extension believe an anchor
-   * was already attached when it wasn't — so it would report success and attach
-   * nothing. Chips in the transcript are history, not a pending attachment.
-   */
-  /**
-   * The distinct attachment chips waiting in the composer.
-   *
-   * Counting them is the only dependable signal. The composer shortens long
-   * filenames in the middle — "throughlin...-exchanges" — so the displayed text
-   * doesn't even contain the word "throughline", and matching on the name told us
-   * nothing had attached when it had. A change in the number of chips can't lie.
-   */
+  /** Only pending chips beside the current editor count, never sent files. */
   function pendingAttachments() {
-    const found = new Set();
-    for (const sel of SEL.attachmentChips) {
-      document.querySelectorAll(sel).forEach((n) => {
-        // A chip inside the transcript records a message already sent; only the
-        // composer holds files that are still waiting to go.
-        if (insideHistory(n)) return;
-        if (!n.textContent.trim()) return; // an empty container sits on every turn
-        // Several selectors match parts of the same chip, so normalise to the
-        // outermost wrapper first.
-        const chip =
-          n.closest('user-query-file-preview, uploader-file-preview') ||
-          n.closest('.new-file-preview-container, [data-test-id="uploaded-file"]') ||
-          n;
-        found.add(chip);
-      });
-    }
-    // Then drop anything nested inside another match, so one file is one chip.
-    const nodes = [...found];
-    return nodes.filter((n) => !nodes.some((other) => other !== n && other.contains(n)));
+    return C.chipsIn(composerRegion(), composer(), SEL.attachmentChips, (n) =>
+      n.closest('user-query-file-preview, uploader-file-preview') ||
+      n.closest('.new-file-preview-container, [data-test-id="uploaded-file"]') || n
+    ).filter((n) => n.textContent.trim() || n.querySelector('[aria-label], [title]'));
   }
 
   function attachmentCount() {
@@ -297,23 +253,20 @@
 
   /** Names where we can get them: aria-label is full, visible text is truncated. */
   function attachedFileNames() {
-    const names = new Set();
-    for (const chip of pendingAttachments()) {
-      const labelled = chip.matches('[aria-label]')
-        ? chip
-        : chip.querySelector('[aria-label]');
-      const label = labelled && (labelled.getAttribute('aria-label') || '').trim();
-      if (label && label.length < 300) names.add(label);
-      const text = chip.textContent.trim();
-      if (text) names.add(text);
-    }
-    return [...names];
+    return C.chipNames(pendingAttachments());
   }
 
   /** Inputs worth handing a file to, best first. */
   function fileInputs() {
     const region = composerRegion();
     return Array.from(document.querySelectorAll('input[type="file"]'))
+      // Camera and photo pickers can't take a .txt; handing them one only makes
+      // Gemini complain about the file type.
+      .filter(C.takesText)
+      .filter((input) => {
+        const owner = input.closest('form, [role="dialog"], input-container, input-area-v2');
+        return !!input.closest('.cdk-overlay-container') || !owner || !!(region && (region.contains(input) || owner.contains(region)));
+      })
       .map((input) => {
         const accept = (input.getAttribute('accept') || '').toLowerCase();
         let score = 0;
@@ -336,6 +289,9 @@
     storageKey: (raw) => raw,
     pendingKey: '_pending',
     uploadMenu: 'button[aria-label*="Upload" i], button[aria-label*="add files" i], simplified-input-menu button',
+    // Gemini's own upload menu is the dependable way in, so it goes before
+    // drop and paste (which its phone layout can swallow without a trace).
+    attachOrder: ['fileinput', 'uploadmenu'],
     dom: {
       SEL,
       conversationId,
