@@ -24,6 +24,8 @@ class BuildTests(unittest.TestCase):
                 f = json.loads(firefox.read("manifest.json"))
                 self.assertNotIn("browser_specific_settings", c)
                 self.assertEqual(f.pop("browser_specific_settings"), builder.FIREFOX_SETTINGS)
+                self.assertEqual(f["background"].pop("scripts"), [c["background"]["service_worker"]])
+                f["background"]["service_worker"] = c["background"]["service_worker"]
                 self.assertEqual(c, f)
                 builder.validate_manifest(c, set(chrome.namelist()))
             sums = (Path(temp) / "SHA256SUMS").read_text()

@@ -1,5 +1,6 @@
 /* Throughline — memory keeper for Gemini, ChatGPT and Claude
- * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
+ * Copyright 2026 Kaushal Bhingaradia
+ * SPDX-License-Identifier: Apache-2.0
  */
 
 /* What every provider shares.
@@ -232,7 +233,7 @@
   function chipNames(chips) {
     const names = new Set();
     for (const chip of chips) {
-      for (const attr of ['title', 'aria-label']) {
+      for (const attr of ['data-filename', 'data-file-name', 'title', 'aria-label']) {
         const holder = chip.matches(`[${attr}]`) ? chip : chip.querySelector(`[${attr}]`);
         const v = holder && (holder.getAttribute(attr) || '').trim();
         if (v && v.length < 300) names.add(v);

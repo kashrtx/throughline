@@ -1,5 +1,6 @@
 /* Throughline — memory keeper for Gemini, ChatGPT and Claude
- * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
+ * Copyright 2026 Kaushal Bhingaradia
+ * SPDX-License-Identifier: Apache-2.0
  */
 /* Throughline — putting the file into the composer
  *
@@ -54,9 +55,11 @@
 
   const UNCONFIRMED = { unconfirmed: true };
   const CANCELLED = { cancelled: true };
-  const uploading = (tile) => tile.matches('[aria-busy="true"], [data-state="uploading"], [data-state="pending"]') ||
+  const DEFERRED = { deferred: true };
+  const authorised = (ctx) => !ctx.check || ctx.check();
+  const uploading = (tile) => tile.matches('[aria-busy="true"], [data-state="uploading"], [data-state="pending"], [data-upload-state="uploading"], [data-upload-state="pending"]') ||
     !!tile.querySelector('[role="progressbar"], [aria-busy="true"]');
-  const failed = (tile) => tile.matches('[aria-invalid="true"], [data-state="error"], [data-state="failed"]') ||
+  const failed = (tile) => tile.matches('[aria-invalid="true"], [data-state="error"], [data-state="failed"], [data-upload-state="error"], [data-upload-state="failed"]') ||
     !!tile.querySelector('[role="alert"]');
 
   function landed(ctx) {
@@ -64,15 +67,20 @@
     const pending = chips();
     // A tile can appear as soon as upload begins. Do not claim completion
     // while it is still a spinner or already showing an error.
-    if (pending.some((n) => failed(n) && C.chipNames([n]).some((v) => namesFile(v, ctx.file.name)))) return false;
+    if (pending.some((n) => failed(n) && (!ctx.before.has(n) || C.chipNames([n]).some((v) => namesFile(v, ctx.file.name))))) return false;
     if (pending.some(uploading)) return false;
     if (namedInComposer(ctx.file.name)) return true;
     const fresh = pending.filter((n) => !ctx.before.has(n) && !failed(n));
-    if (pending.length <= ctx.before.size || !fresh.length) return false;
-    const labels = C.chipNames(fresh);
-    // Truncated or unnamed tiles can confirm a new file; a different fully
-    // named file must never confirm our upload.
-    return !labels.some((v) => C.FILE_LIKE.test(v.trim())) || labels.some((v) => namesFile(v, ctx.file.name));
+    if (fresh.length !== 1 || pending.length <= ctx.before.size) return false;
+    // A matching truncated label is useful. A generic new tile could be a
+    // different file the user added while we were waiting.
+    const parts = C.chipNames(fresh).flatMap((label) => {
+      const match = label.toLowerCase().match(/^(throughlin[a-z0-9-]*)\s*(?:…|\.{3})\s*([a-z0-9.-]{4,})$/);
+      return match ? [match.slice(1)] : [];
+    });
+    const name = ctx.file.name.toLowerCase();
+    const stem = name.replace(/\.[a-z0-9]+$/, '');
+    return parts.some(([head, tail]) => name.startsWith(head) && (name.endsWith(tail) || stem.endsWith(tail)));
   }
 
   async function waitFor(ctx, ms) {
@@ -101,6 +109,7 @@
   }
 
   async function handToInput(input, ctx, how, afterDispatch) {
+    if (!await authorised(ctx)) return DEFERRED;
     if (!sameScope(ctx.scope)) return CANCELLED;
     try {
       input.files = transferFor(ctx.file).files;
@@ -114,8 +123,7 @@
     if (result === CANCELLED) return CANCELLED;
     if (result) return how;
     // Once a pending tile exists, a slow upload must not be retried elsewhere.
-    if (chips().some((n) => !ctx.before.has(n))) return UNCONFIRMED;
-    return null;
+    return UNCONFIRMED;
   }
 
   async function viaFileInput(ctx) {
@@ -127,6 +135,7 @@
 
   async function viaDrop(ctx) {
     for (const zone of [...new Set(TL.dom.dropTargets())].slice(0, 4)) {
+      if (!await authorised(ctx)) return DEFERRED;
       if (!sameScope(ctx.scope)) return CANCELLED;
       try {
         const opts = { bubbles: true, cancelable: true, composed: true, dataTransfer: transferFor(ctx.file) };
@@ -143,6 +152,7 @@
   }
 
   async function viaPaste(ctx) {
+    if (!await authorised(ctx)) return DEFERRED;
     if (!sameScope(ctx.scope)) return CANCELLED;
     // The event bubbles to document. Dispatching there a second time duplicates
     // a paste handled by a document listener.
@@ -163,11 +173,14 @@
   const OVERLAY = '.cdk-overlay-backdrop-showing, .cdk-overlay-pane mat-bottom-sheet-container, ' +
     '.cdk-overlay-pane [role="menu"], .cdk-overlay-pane [role="dialog"]';
 
+  const SURFACE = OVERLAY + ', [role="menu"], [role="dialog"], dialog[open], [popover]:popover-open';
+  const surfaces = () => Array.from(document.querySelectorAll(SURFACE)).filter(C.visible);
+
   async function closeMenus(ctx, existing) {
     // Only dismiss the overlay this attempt opened. Leave the user's existing
     // dialogs alone, and never close a menu after they have switched chats.
     for (let i = 0; i < 3 && sameScope(ctx.scope); i++) {
-      const owned = Array.from(document.querySelectorAll(OVERLAY)).filter((n) => !existing.has(n) && C.visible(n));
+      const owned = surfaces().filter((n) => !existing.has(n));
       if (!owned.length) return;
       const backdrop = owned.find((n) => n.matches('.cdk-overlay-backdrop-showing'));
       if (backdrop) backdrop.click();
@@ -184,13 +197,14 @@
   async function viaUploadMenu(ctx) {
     const menu = TL.site && TL.site.uploadMenu;
     const region = TL.dom.composerRegion();
-    if (!menu || !region) return null;
-    const opener = C.firstVisible(region, [menu]);
+    if (!region) return null;
+    const opener = (menu && C.firstVisible(region, [menu])) || TL.dom.uploadOpener?.();
     if (!opener || opener.disabled) return null;
-    const existing = new Set(Array.from(document.querySelectorAll(OVERLAY)).filter(C.visible));
+    const existing = new Set(surfaces());
     if (existing.size) return null;
     const known = new Set(document.querySelectorAll('input[type="file"]'));
     try {
+      if (!await authorised(ctx)) return DEFERRED;
       if (!sameScope(ctx.scope)) return CANCELLED;
       // CDK marks the background app aria-hidden while its sheet is open.
       // Keep this original connected editor as the owner until we dismiss it.
@@ -202,8 +216,15 @@
         await sleep(100);
         if (!sameScope(ctx.scope)) return CANCELLED;
         if (landed(ctx)) return 'upload menu';
-        const inputs = TL.dom.fileInputs().filter(C.takesText).filter((n) =>
-          !known.has(n) || n.closest('.cdk-overlay-container'));
+        const opened = surfaces().filter((n) => !existing.has(n));
+        const linked = document.getElementById(opener.getAttribute('aria-controls') || '');
+        const inputs = Array.from(document.querySelectorAll('input[type="file"]')).filter(C.takesText)
+          .filter((n) => opened.some((surface) => surface.contains(n)) ||
+            (linked && C.visible(linked) && linked.contains(n)) ||
+            (!known.has(n) && region.contains(n)) ||
+            // Gemini also mounts the picker next to its menu inside the CDK portal.
+            (menu && n.closest('.cdk-overlay-container') &&
+              (!known.has(n) || opened.some((surface) => surface.parentElement?.contains(n)))));
         if (inputs.length) return await handToInput(inputs[0], ctx, 'upload menu', () => closeMenus(ctx, existing));
       }
       return null;
@@ -224,14 +245,14 @@
   })();
 
   function order() {
-    const own = (TL.site && TL.site.attachOrder) || [];
+    const own = (TL.site && TL.site.attachOrder) || (TL.dom.uploadOpener?.() ? ['fileinput', 'uploadmenu'] : []);
     const names = [...new Set([...own, ...Object.keys(ROUTES)])].filter((n) => ROUTES[n]);
     // Gemini's swallowed drop/paste must not override its native upload sheet.
     if (!preferred || (own.includes('uploadmenu') && !own.includes(preferred))) return names;
     return [preferred, ...names.filter((n) => n !== preferred)];
   }
 
-  async function runAttach(file) {
+  async function runAttach(file, check) {
     const editor = TL.dom.composer();
     if (!editor) return { ok: false, reason: 'no message box on this page' };
     const scope = { editor, path: location.pathname, chat: TL.dom.conversationId() };
@@ -239,7 +260,7 @@
     if (!sameScope(scope)) return { ok: false, cancelled: true, reason: 'chat changed' };
     if (alreadyAttached(file.name)) return { ok: true, how: 'already there' };
     if (namedInComposer(file.name)) return { ok: false, unconfirmed: true, tried: [], reason: 'existing upload is not ready' };
-    const ctx = { file, scope, before: new Set(chips()) };
+    const ctx = { file, scope, check, before: new Set(chips()) };
     const tried = [];
     const cancelled = () => ({ ok: false, cancelled: true, reason: 'chat changed', tried });
     TL.log.start('attach');
@@ -264,6 +285,7 @@
         result = chips().some((n) => !ctx.before.has(n)) ? UNCONFIRMED : null;
       }
       if (result === CANCELLED || !sameScope(scope)) return cancelled();
+      if (result === DEFERRED) return { ok: false, deferred: true, reason: 'chat tab lost focus', tried };
       if (result === UNCONFIRMED) {
         if (route === preferred) {
           preferred = null;
@@ -282,9 +304,9 @@
     return { ok: false, tried };
   }
 
-  function attach(file) {
+  function attach(file, check) {
     if (inFlight) return inFlight.name === file.name ? inFlight.promise : Promise.resolve({ ok: false, reason: 'busy' });
-    const promise = runAttach(file).finally(() => { inFlight = null; });
+    const promise = runAttach(file, check).finally(() => { inFlight = null; });
     inFlight = { name: file.name, promise };
     return promise;
   }

@@ -77,3 +77,50 @@ test('installed Chrome extension logs all providers and opens its popup', async 
     await context.close();
   }
 });
+
+test('automatic uploads follow focus across providers and skip another tab of the same chat', async ({}, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium', 'This test installs the browser extension.');
+  test.setTimeout(60000);
+  const extension = path.resolve(__dirname, '..');
+  const context = await chromium.launchPersistentContext('', {
+    channel: 'chromium', headless: true,
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`]
+  });
+  try {
+    const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    await worker.evaluate(() => chrome.storage.local.set({ settings: { everyBy: { chatgpt: 1, gemini: 1 } } }));
+    await context.route(/^https:\/\//, (route) => {
+      const source = fixtures.find((f) => f.url === route.request().url());
+      if (!source || !route.request().isNavigationRequest()) return route.fulfill({ json: {} });
+      const gemini = source === fixtures[0];
+      const selector = gemini ? 'input-container' : 'form';
+      const upload = `<script>document.querySelector('input[type=file]').onchange = (event) => {
+        const tile = document.createElement('${gemini ? 'uploader-file-preview' : 'div'}');
+        tile.dataset.testid = 'attachment';
+        tile.title = tile.textContent = event.target.files[0].name;
+        document.querySelector('${selector}').append(tile);
+      }</script>`;
+      const html = source.html.replace(`</${selector}>`, `<input type="file"></${selector}>`);
+      return route.fulfill({ contentType: 'text/html', body: '<!doctype html>' + html + upload });
+    });
+    const first = await context.newPage();
+    const duplicate = await context.newPage();
+    const gemini = await context.newPage();
+    await Promise.all([first.goto(fixtures[1].url), duplicate.goto(fixtures[1].url), gemini.goto(fixtures[0].url)]);
+    await first.bringToFront();
+    const tile = (page) => page.locator('[data-testid="attachment"]');
+    await expect(tile(first)).toHaveCount(1, { timeout: 18000 });
+    await expect(tile(duplicate)).toHaveCount(0);
+    await expect(tile(gemini)).toHaveCount(0);
+
+    await duplicate.bringToFront();
+    await expect(duplicate.locator('#throughline-marker .pill')).toContainText('1 logged');
+    await gemini.bringToFront();
+    await expect(tile(gemini)).toHaveCount(1, { timeout: 18000 });
+    await expect(tile(duplicate)).toHaveCount(0);
+
+  } finally {
+    await context.close();
+  }
+});

@@ -1,5 +1,6 @@
 /* Throughline — memory keeper for Gemini, ChatGPT and Claude
- * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
+ * Copyright 2026 Kaushal Bhingaradia
+ * SPDX-License-Identifier: Apache-2.0
  */
 /* Throughline — the loop
  *
@@ -42,6 +43,11 @@
   let failedAttempts = 0;
   // Set when an automatic attach couldn't be confirmed; see maybeAnchor.
   let autoPaused = false;
+  let pausedLayout = null;
+  let coveredByOtherTab = 0;
+  let readNeeded = true;
+  let lastReadAt = 0;
+  let lastRecoveryAt = -Infinity;
   let lastPath = location.pathname;
   const startedAt = Date.now();
   const SETTLE_IN_MS = 4000; // let the page finish booting before anchoring
@@ -88,6 +94,8 @@
     const id = raw ? SITE.storageKey(raw) : PENDING;
     if (id === cid) return;
     chatGeneration++;
+    readNeeded = true;
+    lastRecoveryAt = -Infinity;
     if (dirty && cid && rec) await persist();
 
     // A fresh chat starts life without an id; carry those turns over once it lands.
@@ -121,6 +129,7 @@
     statsStale = true;
     historyTries = 0;
     autoPaused = false;
+    coveredByOtherTab = 0;
     lastAttemptAt = 0;
     failedAttempts = 0;
     TL.attach.forgetPlaced();
@@ -191,10 +200,18 @@
 
   async function readPage() {
     if (!rec) return;
-    const seen = TL.dom.readTurns(TL.store.fingerprints(rec));
-    if (!seen.length) return;
+    const incoming = TL.dom.readTurns(TL.store.fingerprints(rec));
+    const recovering = incoming.some((t) => t.id.startsWith('adaptive:'));
+    const seen = TL.layout ? TL.layout.alignTurns(incoming, rec) : incoming;
+    if (!seen.length) {
+      if (rawId && TL.dom.needsHistory?.() && !historyBusy && Date.now() - lastRecoveryAt >= 60000) {
+        lastRecoveryAt = Date.now();
+        void syncHistory({});
+      }
+      return;
+    }
     const before = counts().logged;
-    const merged = TL.store.mergeInto(rec, seen, { branchAware: BRANCH_AWARE });
+    const merged = TL.store.mergeInto(rec, seen, { branchAware: BRANCH_AWARE && !recovering && !rec.order.some((id) => id.startsWith('adaptive:')) });
     const changed = merged.changed;
     delete merged.changed;
     merged.title = TL.dom.chatTitle();
@@ -207,15 +224,9 @@
     });
     rec = merged;
     statsStale = true;
-    // An empty composer means whatever we placed has been sent. That clears the
-    // pause between attempts, so the next anchor can go the moment it's due
-    // rather than waiting out a cooldown meant for failures.
-    // Both checks, because a site redesign can hide its tiles from the first
-    // and then an unseen file would look like a sent one.
+    // Recheck pending evidence without clearing the retry cooldown.
     if (TL.dom.attachmentCount() === 0 && !TL.common.ourFileVisible()) {
       TL.attach.forgetPlaced();
-      lastAttemptAt = 0;
-      failedAttempts = 0;
     }
     // A checkpoint turned up in the chat itself, so the one we couldn't confirm
     // was sent after all. Automatic checkpoints can carry on.
@@ -292,7 +303,7 @@
   }
 
   async function check() {
-    if (retired) return;
+    if (retired || document.hidden) return;
     if (!stillConnected()) return retire();
     if (checking) {
       checkAgain = true;
@@ -307,7 +318,13 @@
             paint();
             continue;
           }
-          await readPage();
+          const now = Date.now();
+          // Mutation-driven reads with an occasional sweep for silent changes.
+          if (readNeeded || now - lastReadAt >= (saving() ? 90000 : 45000)) {
+            readNeeded = false;
+            lastReadAt = now;
+            await readPage();
+          }
           await maybeAnchor();
         } while (checkAgain);
       } catch (err) {
@@ -393,7 +410,7 @@
       // keep trying for a while — the page may still have been booting.
       if (++historyTries <= HISTORY_RETRIES) {
         const wait = 2000 * historyTries;
-        setTimeout(() => { if (stillHere()) syncHistory({ force: true }); }, wait);
+        setTimeout(() => { if (stillHere() && !document.hidden) syncHistory({ force: true }); }, wait);
       }
       return { ok: false, reason: rec.historyError };
     } finally {
@@ -406,7 +423,8 @@
   async function maybeAnchor() {
     if (attaching || backfilling || !settings.enabled) return;
     if (Date.now() - startedAt < SETTLE_IN_MS) return;
-    if (TL.dom.isStreaming()) return;
+    const { since, logged, everAnchored } = counts();
+    if (!logged || since < every() || (coveredByOtherTab && logged - coveredByOtherTab < every()) || document.hidden || !document.hasFocus() || !TL.dom.composer() || TL.dom.isStreaming()) return;
 
     // Something is already waiting in the composer, so don't pile another on
     // top. Any Throughline file on the page counts, whatever the site's layout.
@@ -415,17 +433,13 @@
     // After an automatic attach that couldn't be confirmed, stop. The file may
     // well have gone up anyway, and trying again on a timer is how a layout
     // change turns into a stream of duplicate uploads. Tapping the pill retries.
-    if (autoPaused) return;
+    if (autoPaused && (pausedLayout === null || pausedLayout === TL.dom.layoutEpoch?.())) return;
 
     // Once due, the threshold stays crossed until the anchor is actually sent, so
     // without a pause between attempts this would fire on every single check.
     // Repeated failures back off further rather than hammering the composer.
     const wait = failedAttempts ? Math.min(60000 * failedAttempts, 300000) : 45000;
     if (Date.now() - lastAttemptAt < wait) return;
-
-    const { since, logged, everAnchored } = counts();
-    if (!logged || since < every()) return;
-    lastAttemptAt = Date.now();
 
     // When a chat has never been anchored, `since` is its whole length — so a
     // chat that was already long when we arrived crosses the threshold on the
@@ -443,18 +457,8 @@
     const stillHere = chatScope();
     if (!stillHere()) return chatChanged();
     attaching = true;
+    let lease;
     try {
-      // Another tab on the same chat may have anchored since we last looked.
-      if (automatic && cid) {
-        const onDisk = await TL.store.loadChat(cid);
-        if (!stillHere()) return chatChanged();
-        if (onDisk.anchoredOn && onDisk.anchoredOn > (rec.anchoredOn || 0)) {
-          rec.anchoredOn = onDisk.anchoredOn;
-          rec.anchoredTotal = onDisk.anchoredTotal;
-          statsStale = true;
-          if (counts().since < every()) return { ok: false, reason: 'another tab just anchored' };
-        }
-      }
       // Top up from the server first; a stale anchor is a forgetful anchor. A
       // short window, so a reply regenerated a moment ago goes out as it is now.
       await syncHistory({ ttl: 6000 });
@@ -477,7 +481,37 @@
         return { ok: false, reason: 'an anchor is already attached' };
       }
 
-      const result = await TL.attach.attach(built.file);
+      if (TL.lease) {
+        lease = await TL.lease.acquire(automatic);
+        if (!stillHere()) return chatChanged();
+        if (!lease) return { ok: false, deferred: true, reason: 'another tab is active or attaching' };
+      }
+      // Read the last checkpoint while holding the browser-wide lease.
+      // A copy of this chat may have attached while we were syncing history.
+      if (automatic && cid) {
+        const onDisk = await TL.store.loadChat(cid);
+        if (!stillHere()) return chatChanged();
+        if (onDisk.anchoredOn && onDisk.anchoredOn > (rec.anchoredOn || 0)) {
+          rec.anchoredOn = onDisk.anchoredOn;
+          rec.anchoredTotal = onDisk.anchoredTotal;
+          statsStale = true;
+          coveredByOtherTab = onDisk.anchoredTotal || 0;
+          if (onDisk.anchoredTotal >= built.own || counts().since < every()) {
+            return { ok: false, reason: 'another tab just anchored' };
+          }
+        }
+      }
+      if (automatic) {
+        if (TL.dom.isStreaming() || TL.dom.attachmentCount() || TL.common.ourFileVisible()) {
+          return { ok: false, deferred: true, reason: 'composer is busy' };
+        }
+        lastAttemptAt = Date.now();
+      }
+      const result = await TL.attach.attach(built.file, lease?.check);
+      if (result.deferred) {
+        if (automatic) lastAttemptAt = 0;
+        return result;
+      }
       if (!stillHere()) return chatChanged();
       if (result.cancelled) return result;
       if (result.ok) {
@@ -513,6 +547,9 @@
         failedAttempts++;
         if (automatic) {
           autoPaused = true;
+          // An attempt that may have been received stays paused until a sent
+          // checkpoint is seen. A definitive miss can recover on a new layout.
+          pausedLayout = result.unconfirmed ? null : TL.dom.layoutEpoch?.() ?? null;
           TL.log.warn('automatic checkpoints paused for this chat: the attach could not be confirmed', { tried: result.tried });
         }
         TL.pill.say(
@@ -527,6 +564,7 @@
       }
       return { ...result, count: built.count, name: built.name };
     } finally {
+      lease?.release();
       attaching = false;
     }
   }
@@ -639,15 +677,21 @@
    * but the work behind them is debounced and fingerprinted, so it's cheap.
    */
   function watchDom() {
-    const observer = (domObserver = new MutationObserver(() => {
+    const observer = (domObserver = new MutationObserver((records) => {
+      if (document.hidden || !settings.enabled) return;
+      const editor = TL.dom.cachedEditor?.();
+      if (records.every(({ target }) => editor?.contains(target) ||
+        target.parentElement?.closest('#throughline-marker') || target.id === 'throughline-marker')) return;
+      readNeeded = true;
       lastChangeAt = Date.now(); // activity, so keep checking briskly
       tick();
     }));
-    // Deliberately not watching characterData: a streaming reply changes text
-    // constantly and would fire this thousands of times for no benefit, since only
-    // finished exchanges are recorded. New turns arrive as nodes, and the poll
-    // below catches anything that changes in place.
-    observer.observe(document.body, { childList: true, subtree: true });
+    // Text and semantic state can change without replacing a message node.
+    // The debounced check reads only once the stream quiets down.
+    observer.observe(document.body, {
+      childList: true, characterData: true, subtree: true, attributes: true,
+      attributeFilter: ['hidden', 'aria-hidden', 'aria-busy', 'data-state', 'data-is-streaming', 'data-talvt-turn-state']
+    });
   }
 
   /**
@@ -676,6 +720,7 @@
     // Come straight back to life when the tab is looked at again.
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || retired) return;
+      readNeeded = true;
       lastChangeAt = Date.now();
       if (pollTimer) clearTimeout(pollTimer);
       run();
@@ -694,6 +739,14 @@
     // Navigation API reports them to every world, so a chat switch is noticed
     // at once. Browsers without it fall back on the poll, which re-reads the
     // address on every pass.
+    const resized = debounce(() => {
+      if (document.hidden || retired) return;
+      TL.dom.invalidateLayout?.();
+      readNeeded = true;
+      tick();
+    }, 250);
+    window.addEventListener('resize', resized);
+    window.addEventListener('focus', () => { readNeeded = true; tick(); });
     const nav = globalThis.navigation;
     if (nav && typeof nav.addEventListener === 'function') {
       nav.addEventListener('currententrychange', () => setTimeout(check, 50));

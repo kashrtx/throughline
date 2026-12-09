@@ -3,8 +3,8 @@
 Both browsers are built from the same source tree. There is no separate Firefox
 source branch to maintain. The Firefox package adds the existing extension ID
 `throughline@kashrtx.github.io`, minimum Firefox version 128, Android support,
-and the declaration that the extension collects no data. Chrome receives the
-base manifest without Firefox-specific settings.
+and its Mozilla data declaration. Chrome uses a service worker and Firefox uses
+an event page for the browser-wide attachment lock.
 
 ## Local validation and packages
 
@@ -34,8 +34,8 @@ Python/zlib toolchain; timestamps and file permissions are fixed.
 3. Create and push an exact version tag, for example:
 
    ```sh
-   git tag v4.2.4
-   git push origin v4.2.4
+   git tag v4.3.0
+   git push origin v4.3.0
    ```
 
 The **Release Chrome and Firefox** workflow checks out that tag, runs the syntax,
@@ -52,11 +52,30 @@ use a new version/tag for changed source.
 Pull requests and pushes to `main` run **Validate extensions**, with both ZIPs
 available as the `extension-packages` workflow artifact for review.
 
-## Install and publish
+## Enable browser-managed updates
 
-The Chrome ZIP can be extracted and loaded with **Load unpacked** at
-`chrome://extensions`, or submitted to the Chrome Web Store. The Firefox ZIP can
-be loaded temporarily from `about:debugging` for testing or submitted to Mozilla
-Add-ons for signing. Normal Firefox installations require a Mozilla-signed XPI;
-the release ZIP is an unsigned submission/development package. This workflow
-creates GitHub releases; browser store submission and signing are separate.
+Use the Chrome Web Store and Mozilla Add-ons listings for automatic updates.
+Create or claim each listing in its publisher dashboard once, then configure the
+matching repository variables and secrets under **Settings → Secrets and
+variables → Actions**. Enable each channel independently.
+
+| Store | Repository variables | Repository secrets |
+| --- | --- | --- |
+| Chrome Web Store | `PUBLISH_CHROME=true`, `CWS_PUBLISHER_ID`, `CWS_ITEM_ID` | `CWS_CLIENT_ID`, `CWS_CLIENT_SECRET`, `CWS_REFRESH_TOKEN` |
+| Mozilla Add-ons | `PUBLISH_FIREFOX=true` | `AMO_JWT_ISSUER`, `AMO_JWT_SECRET` |
+
+The Chrome OAuth grant needs the Web Store scope and access to the existing
+item. Mozilla's listed add-on must use `throughline@kashrtx.github.io` so Firefox
+recognizes its updates. The workflow submits the tested packages for review
+after making the GitHub release. Approved changes are delivered by the stores.
+[Chrome publishing setup](https://developer.chrome.com/docs/webstore/using-api) ·
+[Mozilla API credentials](https://addons.mozilla.org/developers/addon/api/key/)
+
+A failed store job can be rerun from Actions. An existing GitHub release with
+all expected assets is reused. Check the publisher dashboard before retrying
+an upload that may have been accepted.
+
+For a local install, extract the Chrome ZIP and use **Load unpacked** at
+`chrome://extensions`. The Firefox ZIP can be loaded temporarily through
+`about:debugging`. Firefox requires a Mozilla-signed XPI for a normal install.
+ZIP installations are updated manually.

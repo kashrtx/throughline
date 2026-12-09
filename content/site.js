@@ -1,5 +1,6 @@
 /* Throughline — memory keeper for Gemini, ChatGPT and Claude
- * Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
+ * Copyright 2026 Kaushal Bhingaradia
+ * SPDX-License-Identifier: Apache-2.0
  */
 
 /* Which site this tab is on.
@@ -16,6 +17,6 @@
     p.hosts.some((h) => host === h || host.endsWith('.' + h))
   );
   TL.site = site || null;
-  TL.dom = site ? site.dom : null;
+  TL.dom = site ? TL.layout.adapt(site.dom) : null;
   TL.history = site ? site.history : null;
 })();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Throughline — memory keeper for Gemini, ChatGPT & Claude",
-  "version": "4.2.3",
+  "version": "4.3.0",
   "description": "Keeps a local chat log for Gemini, ChatGPT and Claude, then reattaches it as a memory anchor to keep long chats on track.",
   "author": "Kaushal Bhingaradia",
   "permissions": [
@@ -53,13 +53,18 @@
         "content/providers/gemini-history.js",
         "content/providers/chatgpt.js",
         "content/providers/claude.js",
+        "content/layout.js",
         "content/site.js",
         "content/store.js",
         "content/anchor.js",
+        "content/lease.js",
         "content/attach.js",
         "content/pill.js",
         "content/main.js"
       ]
     }
-  ]
+  ],
+  "background": {
+    "service_worker": "content/coordinator.js"
+  }
 }

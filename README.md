@@ -1,29 +1,32 @@
 # Throughline
 
-**A memory keeper for long chats on Gemini, ChatGPT and Claude.**
-Made by Kaushal Bhingaradia.
+**Keep the conversation. Skip the recap.**
 
-I roleplay a lot, and every long story I ran into the same wall. Somewhere past
-the first few dozen messages the AI starts forgetting. A character's eye colour
-changes, someone suddenly knows a secret they were never told, or a promise from
-the opening chapter just stops existing. The chat is still there on screen, but
-the model can't see the early part anymore.
+Three hours into a roleplay, the AI forgets who knows the secret. Halfway through
+a project, it suggests the plan you ruled out yesterday. Even in a casual chat,
+you can end up explaining the same thing twice.
 
-So I built Throughline. It keeps its own copy of the whole conversation as you
-go, and every so often it quietly attaches that copy to your next message as a
-text file. You type and send like normal, and the AI gets the entire story back,
-from the very first message. No exporting, no copy and paste.
+I built Throughline because I wanted to pick up where I left off. It keeps a
+local log of your chats in Gemini, ChatGPT, and Claude. At the interval you
+choose, it attaches a **memory anchor** to your next message. The file gives the
+AI earlier messages and any notes you pinned. You keep typing and send when
+you're ready.
 
-It works just as well for long work chats: a project you keep coming back to, a
-big piece of writing, anything where forgetting an early decision costs you.
+Use it to stay in character, carry a decision through a long project, or keep a
+conversation going without having to tell the whole story again.
+
+Made by Kaushal Bhingaradia. [Get Throughline](https://github.com/kashrtx/throughline/releases/latest).
 
 ---
 
 ## What it does
 
-- Logs every exchange as it happens, and fetches the full history straight from
-  the site, so even a chat you started months ago comes out complete.
-- Attaches the log on a schedule you choose, separately for each site.
+- Keeps a local chat log and fetches earlier messages when the provider makes
+  them available.
+- Attaches an anchor at the interval you choose for each site. Automatic uploads
+  run one at a time, in the focused chat tab.
+- Reads the rendered page for message roles, editors, menus, and file tiles so
+  it can recover from changes to desktop and mobile layouts.
 - Knows when you edit a message or regenerate a reply, so those don't count as
   new messages.
 - Lets you pin notes to a chat (character sheets, rules, anything that must not
@@ -50,8 +53,9 @@ and extract it first, or use the source folder from this repo.
 4. If you already had a chat tab open, reload it once so Throughline can attach
    to the page.
 
-It also runs on phones: I use **Mises** on Android and **Orion** on iPhone, and
-both load it the same way from their extension settings.
+Desktop and mobile layouts can differ. The mobile upload tests exercise a
+narrow viewport and Gemini's bottom sheet. Installation on iPhone and Android
+depends on the extension APIs supported by your browser.
 
 One thing to know: the browser recognises an unpacked extension by its folder
 path. If you move or rename the folder, it counts as a new extension with empty
@@ -69,10 +73,10 @@ See [building and releasing](docs/RELEASING.md) for signing and release details.
 
 ### Updating
 
-Paste the new files over your folder, press **Reload** on the Throughline card on
-the extensions page, then reload any open chat tabs. That last step matters: an
-open tab keeps running the old code until you refresh it. The panel shows the
-version number next to the name, so you can check the new one is really running.
+Browser store installations receive approved updates through the browser.
+For a GitHub ZIP installation, replace the files in the same folder and reload
+the extension. Refresh open chat tabs after an update. The panel shows the
+version currently loaded.
 
 ---
 
@@ -277,19 +281,23 @@ is obvious.
 
 ## Your data
 
-Everything stays in your browser. There's no server, no account and no
-analytics. Throughline can only read gemini.google.com, chatgpt.com (and the old
-chat.openai.com) and claude.ai,
-and the only requests it makes are to those same sites, signed in as you, the
-same way the sites' own pages ask for your chat history.
+Throughline saves chat logs, notes, and preferences in browser extension
+storage. It requests chat history from Gemini, ChatGPT, or Claude using the
+signed-in session. An anchor goes to the active provider when Throughline
+uploads it to the composer. Throughline has no separate server, account, or
+analytics.
 
-It keeps records for your 60 most recently used chats and clears older ones out
-automatically. That only removes Throughline's copy, never your actual
-conversation, and opening an old chat fetches it again in a second or two.
+By default it keeps a local copy of the 60 most recently used chats. Removing
+one of those copies leaves the original conversation in your provider account.
 
 ---
 
 ## When something goes wrong
+
+**A provider changed its layout.** Throughline can recover when the new page
+still exposes enough information to identify messages or the composer. If
+attachment confirmation is uncertain, it pauses and keeps the log available
+under **Save a copy**.
 
 **Nothing is being logged.** Reload the chat tab. If a tab was open when you
 installed or updated, the new code isn't in it yet. On Firefox, check the panel
@@ -333,6 +341,9 @@ content/
   log.js                   console output
   markdown.js              turns replies into clean Markdown
   common.js                shared helpers for every site
+  layout.js                semantic layout recovery and transcript matching
+  coordinator.js           browser-wide attachment coordination
+  lease.js                 focused-tab upload access
   providers/               one file per site: where things are on the page, and its history endpoint
   site.js                  picks the right provider for the tab
   store.js                 settings, per chat records, the chat list, carried over chats
@@ -354,6 +365,13 @@ one object at the top. If a site changes its page, that's the only place to look
 ---
 
 ## What changed
+
+**4.3.0** Throughline can recover a redesigned chat by reading the live HTML for
+message roles, the editor, upload menus, and attachment labels. It remembers the
+active layout, works with Gemini's desktop menu and mobile sheet, and checks the
+file before marking it ready. Automatic anchors run only in the focused tab,
+with one upload at a time across all providers and duplicate tabs. Browser store
+publishing is available in the release workflow.
 
 **4.2.3** Works with Gemini's new upload sheet on phones. The upload menu is now
 a sheet that slides up from the bottom; Throughline hands the file to the right
@@ -418,4 +436,4 @@ between sites, cleaner files and a fix for Gemini refusing history requests.
 
 ---
 
-Copyright (c) 2026 Kaushal Bhingaradia. All rights reserved.
+Copyright © 2026 Kaushal Bhingaradia. Licensed under [Apache 2.0](LICENSE).

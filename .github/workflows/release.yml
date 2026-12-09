@@ -82,8 +82,15 @@ jobs:
           - Chrome: extract the Chrome ZIP and use **Load unpacked** at `chrome://extensions`, or submit it to the Chrome Web Store.
           - Firefox: the Firefox ZIP is **unsigned**. Use `about:debugging` for temporary testing or submit it to Mozilla Add-ons for signing. Normal Firefox installation requires a Mozilla-signed XPI.
 
-          This release does not publish to browser stores or sign Firefox packages.
+          Install the store editions to receive automatic updates after store review.
           NOTES
+          if gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/throughline-existing-assets"; then
+            for asset in dist/*; do
+              grep -qxF "${asset##*/}" "$RUNNER_TEMP/throughline-existing-assets"
+            done
+            echo "GitHub release already contains the expected assets."
+            exit 0
+          fi
           gh release create "$RELEASE_TAG" \
             --repo "$GH_REPO" \
             --verify-tag \
@@ -93,3 +100,70 @@ jobs:
             dist/throughline-*-chrome.zip \
             dist/throughline-*-firefox.zip \
             dist/SHA256SUMS
+
+  chrome-web-store:
+    if: ${{ vars.PUBLISH_CHROME == 'true' }}
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: chrome-web-store
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-packages
+          path: dist
+      - name: Submit Chrome update for review
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+          CWS_ITEM_ID: ${{ vars.CWS_ITEM_ID }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+        run: node scripts/publish-chrome.mjs
+
+  firefox-add-ons:
+    if: ${{ vars.PUBLISH_FIREFOX == 'true' }}
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: firefox-add-ons
+      cancel-in-progress: false
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-packages
+          path: dist
+      - name: Prepare Firefox package and Mozilla publishing tool
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          unzip -q "dist/throughline-${RELEASE_TAG#v}-firefox.zip" -d "$RUNNER_TEMP/throughline-firefox"
+          npm install --ignore-scripts --prefix "$RUNNER_TEMP/web-ext" --no-audit --no-fund web-ext@10.9.0
+      - name: Submit Firefox update to Mozilla Add-ons
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [[ -z "$WEB_EXT_API_KEY" || -z "$WEB_EXT_API_SECRET" ]]; then
+            echo "::error::Configure Mozilla Add-ons signing credentials first."
+            exit 1
+          fi
+          "$RUNNER_TEMP/web-ext/node_modules/.bin/web-ext" sign \
+            --channel=listed \
+            --source-dir="$RUNNER_TEMP/throughline-firefox" \
+            --artifacts-dir="$RUNNER_TEMP/signed" \
+            --approval-timeout=0

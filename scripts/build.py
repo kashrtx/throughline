@@ -44,6 +44,10 @@ def validate_manifest(manifest, files):
     for script in manifest.get("content_scripts", []):
         references.extend(script.get("js", []))
         references.extend(script.get("css", []))
+    background = manifest.get("background", {})
+    if background.get("service_worker"):
+        references.append(background["service_worker"])
+    references.extend(background.get("scripts", []))
     for name in references:
         path = PurePosixPath(name)
         if path.is_absolute() or ".." in path.parts or name not in files:
@@ -84,6 +88,9 @@ def build(root=ROOT, output=None, expected_tag=None):
         manifest.pop("browser_specific_settings", None)
         if browser == "firefox":
             manifest["browser_specific_settings"] = FIREFOX_SETTINGS
+            if manifest.get("background", {}).get("service_worker"):
+                manifest["background"]["scripts"] = [manifest["background"].pop("service_worker")]
+        validate_manifest(manifest, files)
         payload = dict(files)
         payload["manifest.json"] = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode()
         archive = output / f"throughline-{version}-{browser}.zip"
