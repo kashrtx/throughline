@@ -131,3 +131,10 @@ test('Claude: hidden streaming remnants do not block a completed conversation', 
   await page.locator('[data-is-streaming]').evaluate((el) => { el.hidden = false; });
   expect(await page.evaluate(() => window.__throughline.providers.claude.dom.isStreaming())).toBe(true);
 });
+
+test('Gemini ignores stale stop buttons and picker cancellation but respects active generation', async ({ page }) => {
+  await load(page, 'gemini', '<button hidden aria-label="Stop generation">Stop</button><div role="dialog"><button aria-label="Cancel">Cancel</button></div>');
+  expect(await page.evaluate(() => window.__throughline.providers.gemini.dom.isStreaming())).toBe(false);
+  await page.locator('[hidden]').evaluate(el => el.hidden = false);
+  expect(await page.evaluate(() => window.__throughline.providers.gemini.dom.isStreaming())).toBe(true);
+});

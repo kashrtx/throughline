@@ -709,3 +709,7 @@ button:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
   cursor: pointer;
 }
 .danger-btn:disabled { opacity: 0.6; }
+
+#everyLabel, .site-step .name { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+#autoAttach, .site-step input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: #f2b032; }
+.site-step .stepper:has(input:disabled) { opacity: 0.55; }

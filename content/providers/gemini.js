@@ -117,7 +117,11 @@
   }
 
   function isStreaming() {
-    if (document.querySelector(SEL.stopButton)) return true;
+    // Responsive layouts keep hidden controls mounted. A visible Cancel
+    // button in the attachment sheet belongs to the picker, not a reply.
+    if (Array.from(document.querySelectorAll(SEL.stopButton)).some((button) =>
+      C.visible(button) && !button.closest('[role="menu"], [role="dialog"], mat-bottom-sheet-container') &&
+      !button.matches(':disabled, [aria-disabled="true"]'))) return true;
     const turns = document.querySelectorAll(SEL.turn);
     const last = turns[turns.length - 1];
     if (!last) return false;

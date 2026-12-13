@@ -77,6 +77,7 @@
   const sleep = TL.attach.sleep;
 
   /** Exchanges between checkpoints on this site. */
+  const automaticOn = () => settings.enabled && settings.autoAttach !== false && settings.autoBy?.[SITE.id] !== false;
   const every = () => TL.store.everyFor(settings, SITE.id);
 
   function debounce(fn, ms) {
@@ -190,6 +191,7 @@
       since,
       waiting: TL.attach.waiting(),
       paused: autoPaused,
+      manual: !automaticOn(),
       every: every(),
       enabled: settings.enabled,
       visible: settings.showPill
@@ -421,7 +423,7 @@
   /* -------------------------------------------------------------- anchoring */
 
   async function maybeAnchor() {
-    if (attaching || backfilling || !settings.enabled) return;
+    if (attaching || backfilling || !automaticOn()) return;
     if (Date.now() - startedAt < SETTLE_IN_MS) return;
     const { since, logged, everAnchored } = counts();
     if (!logged || since < every() || (coveredByOtherTab && logged - coveredByOtherTab < every()) || document.hidden || !document.hasFocus() || !TL.dom.composer() || TL.dom.isStreaming()) return;
@@ -477,8 +479,13 @@
       const built = TL.anchor.toFile(rec, settings, rec.title);
       if (!built.count) return { ok: false, reason: 'nothing logged yet' };
 
-      if (TL.attach.alreadyAttached(built.name) && automatic) {
-        return { ok: false, reason: 'an anchor is already attached' };
+      if (TL.attach.waiting()) {
+        TL.pill.say('A checkpoint is already in your message box. Remove it first to replace it.');
+        return { ok: true, how: 'already there' };
+      }
+      if (TL.common.ourFileVisible()) {
+        TL.pill.say('Check the existing upload before trying again.', { warn: true });
+        return { ok: false, unconfirmed: true, reason: 'Check the existing upload.' };
       }
 
       if (TL.lease) {
@@ -502,12 +509,19 @@
         }
       }
       if (automatic) {
-        if (TL.dom.isStreaming() || TL.dom.attachmentCount() || TL.common.ourFileVisible()) {
+        if (!automaticOn() || counts().since < every() || TL.dom.isStreaming() || TL.dom.attachmentCount() || TL.common.ourFileVisible()) {
           return { ok: false, deferred: true, reason: 'composer is busy' };
         }
         lastAttemptAt = Date.now();
       }
-      const result = await TL.attach.attach(built.file, lease?.check);
+      // Recheck after async focus negotiation, including lazy mobile menus.
+      const check = async () => (!lease || await lease.check()) &&
+        (!automatic || (automaticOn() && counts().since >= every() &&
+          !TL.dom.isStreaming() && !TL.dom.attachmentCount() && !TL.common.ourFileVisible()));
+      // A fresh local marker survives middle truncation. Downloads keep their readable names.
+      const marker = crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, '0');
+      const upload = new File([built.file], built.name.replace(/(\.[^.]+)$/, `-tl${marker}$1`), { type: built.file.type });
+      const result = await TL.attach.attach(upload, check);
       if (result.deferred) {
         if (automatic) lastAttemptAt = 0;
         return result;
@@ -586,6 +600,9 @@
     if (!fromKey || fromKey === cid) return { ok: false, reason: 'pick a different chat' };
     const stillHere = chatScope();
     if (!stillHere()) return chatChanged();
+    if (attaching || TL.attach.waiting() || TL.common.ourFileVisible()) {
+      return { ok: false, reason: 'Remove the current checkpoint before continuing another chat.' };
+    }
     const destination = cid;
     const src = await TL.store.loadChat(fromKey);
     if (!stillHere()) return chatChanged();
@@ -680,7 +697,7 @@
     const observer = (domObserver = new MutationObserver((records) => {
       if (document.hidden || !settings.enabled) return;
       const editor = TL.dom.cachedEditor?.();
-      if (records.every(({ target }) => editor?.contains(target) ||
+      if (records.every(({ target, type }) => (editor?.contains(target) && type !== 'attributes') ||
         target.parentElement?.closest('#throughline-marker') || target.id === 'throughline-marker')) return;
       readNeeded = true;
       lastChangeAt = Date.now(); // activity, so keep checking briskly
@@ -690,7 +707,8 @@
     // The debounced check reads only once the stream quiets down.
     observer.observe(document.body, {
       childList: true, characterData: true, subtree: true, attributes: true,
-      attributeFilter: ['hidden', 'aria-hidden', 'aria-busy', 'data-state', 'data-is-streaming', 'data-talvt-turn-state']
+      attributeFilter: ['hidden', 'aria-hidden', 'aria-busy', 'data-state', 'data-is-streaming', 'data-talvt-turn-state',
+        'data-upload-state', 'data-filename', 'data-file-name', 'aria-invalid', 'readonly', 'aria-readonly']
     });
   }
 

@@ -221,3 +221,33 @@ test('Gemini modal sheet can hide the background editor and restore it after upl
   await expect(page.locator('main')).not.toHaveAttribute('aria-hidden', 'true');
   await expect(page.locator('.ql-editor')).toHaveText('Draft stays here');
 });
+
+test('revoking permission during a lazy Gemini menu prevents file dispatch', async ({ page }) => {
+  await setup(page, 'gemini', '<button type="button" aria-label="Upload files">+</button>');
+  const result = await page.evaluate(async name => {
+    let allowed = true;
+    let uploads = 0;
+    document.querySelector('button').onclick = () => {
+      allowed = false;
+      document.querySelector('input-container').insertAdjacentHTML('beforeend', '<input type="file">');
+      document.querySelector('input').onchange = () => uploads++;
+    };
+    const outcome = await window.__throughline.attach.attach(new File(['x'], name), () => allowed);
+    return [outcome.deferred, uploads];
+  }, NAME);
+  expect(result).toEqual([true, 0]);
+});
+
+test('a late nested failure invalidates an optimistic preview', async ({ page }) => {
+  await setup(page, 'chatgpt', '<input type="file">');
+  await page.clock.install();
+  await page.evaluate(name => {
+    document.querySelector('input').onchange = () => {
+      document.querySelector('form').insertAdjacentHTML('beforeend', `<div data-testid="attachment" title="${name}">File</div>`);
+      setTimeout(() => document.querySelector('[data-testid]').insertAdjacentHTML('beforeend', '<span data-upload-state="failed">Failed</span>'), 80);
+    };
+    window.result = window.__throughline.attach.attach(new File(['x'], name));
+  }, NAME);
+  await page.clock.runFor(9000);
+  expect(await page.evaluate(() => result)).toMatchObject({ ok: false, unconfirmed: true });
+});

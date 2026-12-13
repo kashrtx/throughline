@@ -72,13 +72,27 @@ test('installed Chrome extension logs all providers and opens its popup', async 
     await popup.goto(extensionOrigin + '/popup/popup.html');
     await expect(popup.locator('#version')).toHaveText('v' + manifest.version);
     expect(await popup.evaluate(() => chrome.runtime.getManifest().manifest_version)).toBe(3);
+    const global = popup.locator('#autoAttach');
+    const chat = popup.getByRole('checkbox', { name: 'Auto-attach on ChatGPT' });
+    await chat.uncheck();
+    await expect(popup.locator('[data-site="chatgpt"] .stepper input')).toBeDisabled();
+    await global.uncheck();
+    await expect(chat).toBeDisabled();
+    await popup.reload();
+    await expect(chat).toBeDisabled();
+    await global.check();
+    await expect(chat).toBeEnabled();
+    await expect(chat).not.toBeChecked();
+    await expect(popup.getByRole('checkbox', { name: 'Auto-attach on Gemini' })).toBeChecked();
     expect(errors).toEqual([]);
   } finally {
     await context.close();
   }
 });
 
-test('automatic uploads follow focus across providers and skip another tab of the same chat', async ({}, testInfo) => {
+for (const manual of [false, true]) test(manual
+  ? 'manual Gemini accepts one explicit anchor while ChatGPT stays automatic'
+  : 'automatic uploads follow focus across providers and skip another tab of the same chat', async ({}, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium', 'This test installs the browser extension.');
   test.setTimeout(60000);
   const extension = path.resolve(__dirname, '..');
@@ -89,7 +103,9 @@ test('automatic uploads follow focus across providers and skip another tab of th
   });
   try {
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-    await worker.evaluate(() => chrome.storage.local.set({ settings: { everyBy: { chatgpt: 1, gemini: 1 } } }));
+    await worker.evaluate(manual => chrome.storage.local.set({
+      settings: { autoBy: { gemini: !manual }, everyBy: { chatgpt: 1, gemini: 1 } }
+    }), manual);
     await context.route(/^https:\/\//, (route) => {
       const source = fixtures.find((f) => f.url === route.request().url());
       if (!source || !route.request().isNavigationRequest()) return route.fulfill({ json: {} });
@@ -114,10 +130,23 @@ test('automatic uploads follow focus across providers and skip another tab of th
     await expect(tile(duplicate)).toHaveCount(0);
     await expect(tile(gemini)).toHaveCount(0);
 
+    await expect(tile(first)).toHaveAttribute('title', /-tl[a-f0-9]{8}\.txt$/);
     await duplicate.bringToFront();
     await expect(duplicate.locator('#throughline-marker .pill')).toContainText('1 logged');
     await gemini.bringToFront();
+    const pill = gemini.locator('#throughline-marker .pill');
+    if (manual) {
+      await expect(pill).toContainText('1 logged · tap to attach');
+      await expect(tile(gemini)).toHaveCount(0);
+      await pill.click();
+    }
     await expect(tile(gemini)).toHaveCount(1, { timeout: 18000 });
+    await expect(pill).toContainText('checkpoint on your next message');
+    if (manual) {
+      await pill.click();
+      await expect(gemini.locator('#throughline-marker')).toContainText('already in your message box');
+      await expect(tile(gemini)).toHaveCount(1);
+    }
     await expect(tile(duplicate)).toHaveCount(0);
 
   } finally {

@@ -47,20 +47,29 @@
 
   function alreadyAttached(name) {
     if (namedInComposer(name)) return !chips().some((n) => uploading(n) || failed(n));
-    // Track the actual tile, not merely "something is attached": a user may
-    // remove our anchor and then add a completely different file.
     return !!(placed && placed.name === name && sameScope(placed.scope) &&
-      placed.tiles.some((tile) => tile.isConnected && !uploading(tile) && !failed(tile) && chips().includes(tile)));
+      chips().some((tile) => !uploading(tile) && !failed(tile) && shortened([tile], name)));
+  }
+
+  // Require the random suffix even when a provider hides the middle of the name.
+  function shortened(tiles, name) {
+    const stem = name.toLowerCase().replace(/\.[a-z0-9]+$/, '');
+    const marker = stem.match(/tl[a-f0-9]{8}$/)?.[0];
+    if (!marker) return false;
+    return C.chipNames(tiles).some((label) => {
+      const match = label.toLowerCase().match(/^(throughl[a-z0-9-]*)\s*(?:…|\.{3})\s*([a-z0-9.-]+)$/);
+      return match && match[2].includes(marker) && stem.startsWith(match[1]) &&
+        (name.toLowerCase().endsWith(match[2]) || stem.endsWith(match[2]));
+    });
   }
 
   const UNCONFIRMED = { unconfirmed: true };
   const CANCELLED = { cancelled: true };
   const DEFERRED = { deferred: true };
   const authorised = (ctx) => !ctx.check || ctx.check();
-  const uploading = (tile) => tile.matches('[aria-busy="true"], [data-state="uploading"], [data-state="pending"], [data-upload-state="uploading"], [data-upload-state="pending"]') ||
-    !!tile.querySelector('[role="progressbar"], [aria-busy="true"]');
-  const failed = (tile) => tile.matches('[aria-invalid="true"], [data-state="error"], [data-state="failed"], [data-upload-state="error"], [data-upload-state="failed"]') ||
-    !!tile.querySelector('[role="alert"]');
+  const within = (tile, selector) => tile.matches(selector) || !!tile.querySelector(selector);
+  const uploading = (tile) => within(tile, 'progress, [role=progressbar], [aria-busy="true"], [data-state="uploading"], [data-state="pending"], [data-upload-state="uploading"], [data-upload-state="pending"]');
+  const failed = (tile) => within(tile, '[role=alert], [aria-invalid="true"], [data-state="error"], [data-state="failed"], [data-upload-state="error"], [data-upload-state="failed"]');
 
   function landed(ctx) {
     if (!sameScope(ctx.scope)) return false;
@@ -69,28 +78,28 @@
     // while it is still a spinner or already showing an error.
     if (pending.some((n) => failed(n) && (!ctx.before.has(n) || C.chipNames([n]).some((v) => namesFile(v, ctx.file.name))))) return false;
     if (pending.some(uploading)) return false;
-    if (namedInComposer(ctx.file.name)) return true;
+    if (C.chipNames(pending).some((label) => namesFile(label, ctx.file.name)) ||
+        C.ourFileVisible(ctx.file.name)) return true;
     const fresh = pending.filter((n) => !ctx.before.has(n) && !failed(n));
     if (fresh.length !== 1 || pending.length <= ctx.before.size) return false;
     // A matching truncated label is useful. A generic new tile could be a
     // different file the user added while we were waiting.
-    const parts = C.chipNames(fresh).flatMap((label) => {
-      const match = label.toLowerCase().match(/^(throughlin[a-z0-9-]*)\s*(?:…|\.{3})\s*([a-z0-9.-]{4,})$/);
-      return match ? [match.slice(1)] : [];
-    });
-    const name = ctx.file.name.toLowerCase();
-    const stem = name.replace(/\.[a-z0-9]+$/, '');
-    return parts.some(([head, tail]) => name.startsWith(head) && (name.endsWith(tail) || stem.endsWith(tail)));
+    return shortened(fresh, ctx.file.name);
   }
 
   async function waitFor(ctx, ms) {
     const until = Date.now() + ms;
     do {
       if (!sameScope(ctx.scope)) return CANCELLED;
-      if (landed(ctx)) return true;
+      if (landed(ctx)) {
+        // Let optimistic previews settle before a delayed progress/error state.
+        await sleep(180);
+        if (!sameScope(ctx.scope)) return CANCELLED;
+        if (landed(ctx)) return true;
+      }
       await sleep(100);
     } while (Date.now() < until);
-    return landed(ctx);
+    return false;
   }
 
   // Kept for callers inspecting attachment growth; internal routes use the
@@ -265,7 +274,7 @@
     const cancelled = () => ({ ok: false, cancelled: true, reason: 'chat changed', tried });
     TL.log.start('attach');
     const succeeded = async (how, route) => {
-      placed = { name: file.name, scope, tiles: chips().filter((n) => !ctx.before.has(n)) };
+      placed = { name: file.name, scope };
       if (route && route !== preferred) {
         preferred = route;
         try { await EXT.storage.local.set({ [routeKey()]: route }); } catch (_) { /* optional */ }
@@ -312,7 +321,15 @@
   }
 
   function waiting() {
-    return !chips().some((n) => uploading(n) || failed(n)) && (C.ourFileVisible() || !!(placed && alreadyAttached(placed.name)));
+    const pending = chips();
+    if (pending.some((n) => uploading(n) || failed(n))) return false;
+    const names = C.chipNames(pending);
+    if (placed && sameScope(placed.scope)) {
+      return names.some((n) => namesFile(n, placed.name)) ||
+        shortened(pending, placed.name) || C.ourFileVisible(placed.name);
+    }
+    return names.some((n) => /throughline-c\d+-[^\s…]+\.(txt|md)\b/i.test(n)) ||
+      (!pending.length && C.ourFileVisible());
   }
 
   function forgetPlaced() {

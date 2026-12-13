@@ -189,9 +189,8 @@
   /**
    * Distinct attachment chips waiting in the composer.
    *
-   * Counting chips is the dependable signal. Composers shorten long filenames in
-   * the middle ("throughlin...-exchanges"), so matching on the visible name says
-   * nothing; a change in how many there are cannot lie.
+   * Growth alone cannot identify a file. The attachment verifier checks names
+   * and upload states on these candidates before reporting success.
    *
    * Deliberately scoped to the composer, and never inside the text editor itself,
    * so a filename typed into a message, or a file chip in the transcript, is not
@@ -204,7 +203,7 @@
    */
   function chipsIn(region, editor, selectors, normalise) {
     if (!region) return [];
-    const inEditor = (n) => !!(editor && (editor === n || editor.contains(n)));
+    const inEditor = (n) => !!(editor && (editor.contains(n) || n.contains(editor)));
     const found = new Set();
     for (const sel of selectors) {
       region.querySelectorAll(sel).forEach((n) => {
@@ -233,12 +232,14 @@
   function chipNames(chips) {
     const names = new Set();
     for (const chip of chips) {
-      for (const attr of ['data-filename', 'data-file-name', 'title', 'aria-label']) {
-        const holder = chip.matches(`[${attr}]`) ? chip : chip.querySelector(`[${attr}]`);
-        const v = holder && (holder.getAttribute(attr) || '').trim();
-        if (v && v.length < 300) names.add(v);
+      for (const holder of [chip, ...chip.querySelectorAll('[data-filename], [data-file-name], [title], [aria-label]')]) {
+        if (holder !== chip && holder.closest('[hidden], [aria-hidden="true"], [inert]')) continue;
+        for (const attr of ['data-filename', 'data-file-name', 'title', 'aria-label']) {
+          const v = holder.getAttribute(attr)?.trim();
+          if (v && v.length < 300) names.add(v);
+        }
       }
-      const text = (chip.textContent || '').trim();
+      const text = (chip.innerText ?? chip.textContent ?? '').trim();
       if (text && text.length < 300) names.add(text);
     }
     return [...names];

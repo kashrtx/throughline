@@ -128,3 +128,36 @@ test('an unidentified tile cannot confirm an anchor or cause a repeat upload', a
   expect(await page.evaluate(() => result)).toMatchObject({ ok: false, unconfirmed: true });
   expect(await page.evaluate(() => uploaded)).toBe(1);
 });
+
+test('a cached composer that becomes read-only yields to the new mobile editor', async ({ page }) => {
+  await load(page, 'chatgpt', '<main>' + composer + '</main>');
+  expect(await page.evaluate(() => {
+    const dom = window.__throughline.dom;
+    const editor = dom.composer();
+    editor.readOnly = true;
+    const mobile = editor.parentElement.cloneNode(true);
+    mobile.id = 'mobile';
+    mobile.querySelector('textarea').readOnly = false;
+    document.querySelector('main').append(mobile);
+    return dom.composerRegion()?.id;
+  })).toBe('mobile');
+});
+
+test('a shortened filename needs the matching marker, even when a tile is reused', async ({ page }) => {
+  await load(page, 'chatgpt', '<main>' + composer.replace('</section>', '<input type="file"></section>') + '</main>');
+  const result = await page.evaluate(async () => {
+    const name = 'throughline-c02-story-20-exchanges-tl1234abcd.txt';
+    const tile = document.createElement('div');
+    tile.dataset.uploadState = 'complete';
+    const api = window.__throughline.attach;
+    document.querySelector('input').onchange = () => {
+      tile.textContent = 'throughlin…tl1234abcd.txt';
+      document.querySelector('section').append(tile);
+    };
+    const outcome = await api.attach(new File(['x'], name, { type: 'text/plain' }));
+    const ready = api.waiting();
+    tile.textContent = 'throughlin…tl00000000.txt';
+    return [outcome.ok, ready, api.alreadyAttached(name), api.waiting()];
+  });
+  expect(result).toEqual([true, true, false, false]);
+});

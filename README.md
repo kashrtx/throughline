@@ -100,7 +100,7 @@ Click the Throughline icon in your toolbar.
 | --- | --- |
 | The switch, top right | Pauses logging |
 | The tally marks | Exchanges since the last checkpoint, crossed off in fives |
-| **Attach the log every** | One row per site. Tap minus or plus, hold to go faster, or type any number from 1 to 500 |
+| **Auto-attach** | One row per site. Tap minus or plus, hold to go faster, or type any number from 1 to 500 |
 | **Standing notes for this chat** | Notes pinned to every checkpoint in this chat |
 | **Notes for every chat** | Notes added to every checkpoint everywhere |
 | **Attach now** | Attaches the log this second, whatever the count says |
@@ -109,6 +109,11 @@ Click the Throughline icon in your toolbar.
 | **Load the full history for this chat** | Fetches the chat from its very first message |
 
 ### How often to attach
+
+Prefer to choose when ChatGPT gets a recap? Uncheck **ChatGPT** under **Auto-attach**.
+Gemini and Claude keep their own schedules. Turn off the main checkbox for manual
+mode everywhere. The extension keeps logging and remembers your site choices.
+Re-enabling automation can attach a checkpoint immediately if one is due.
 
 Every site handles a long chat differently, so each one has its own number.
 These are the ones that work for me:
@@ -365,6 +370,8 @@ one object at the top. If a site changes its page, that's the only place to look
 ---
 
 ## What changed
+
+**4.4.0** Turn off **Auto-attach** everywhere or uncheck just one provider. Your site choices and intervals survive the global switch. Logging continues, and you can tap the pill or use **Attach now**. Switching off leaves existing uploads in place. Each new upload gets a random filename suffix so Throughline can check a shortened preview against the file it just added. This check runs locally and cannot verify that a model read the file.
 
 **4.3.0** Throughline can recover a redesigned chat by reading the live HTML for
 message roles, the editor, upload menus, and attachment labels. It remembers the

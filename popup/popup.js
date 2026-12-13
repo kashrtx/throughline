@@ -9,6 +9,8 @@ const EXT = globalThis.browser || globalThis.chrome;
 
 const DEFAULTS = {
   enabled: true,
+  autoAttach: true,
+  autoBy: {},
   every: 8,
   everyBy: {},
   nameIndex: true,
@@ -59,6 +61,7 @@ const ui = {
   chatNotes: el('chatNotes'),
   allNotesBox: el('allNotesBox'),
   siteSteps: el('siteSteps'),
+  autoAttach: el('autoAttach'),
   everyReset: el('everyReset'),
   tabMemory: el('tabMemory'),
   tabPrompts: el('tabPrompts'),
@@ -281,15 +284,17 @@ function render() {
   ui.body.classList.toggle('off', !settings.enabled);
 
   const every = everyFor(tabSite || 'gemini');
+  ui.tally.title = '';
   drawMeter(state.since, every);
   ui.tally.textContent = state.everAnchored
     ? `${state.since} of ${every}`
     : `${state.since} unlogged`;
 
-  const ready = state.since >= every;
+  const manual = settings.autoAttach === false || settings.autoBy?.[tabSite] === false;
+  const ready = !manual && state.since >= every;
   ui.verdict.textContent = !live
     ? ''
-    : !state.everAnchored && state.willSend
+    : ready && !state.everAnchored && state.willSend
       ? '— no log in this chat yet, adding one'
       : ready
         ? '— attaching on your next reply'
@@ -297,6 +302,7 @@ function render() {
   if (live && state.autoPaused && !state.waiting) {
     ui.verdict.textContent = "— automatic attach paused for this chat. Check your message box, or press Attach now.";
   }
+  if (live && manual) ui.verdict.textContent = '— manual mode · use Attach now';
   if (live && state.waiting) {
     // The count resets once the message goes out; until then say what is
     // happening instead of showing a number that looks like a failure.
@@ -425,6 +431,7 @@ function setEvery(site, n, announce = true) {
 }
 
 const steps = {};
+ui.autoAttach.addEventListener('change', () => saveSettings({ autoAttach: ui.autoAttach.checked }));
 
 function buildSteps() {
   if (ui.siteSteps.childElementCount) return;
@@ -432,11 +439,16 @@ function buildSteps() {
     const row = document.createElement('div');
     row.className = 'site-step';
     row.dataset.site = site;
-    const name = document.createElement('span');
+    const name = document.createElement('label');
+    const toggle = document.createElement('input');
+    toggle.type = 'checkbox';
+    toggle.setAttribute('aria-label', `Auto-attach on ${LABEL[site]}`);
+    toggle.addEventListener('change', () => saveSettings({ autoBy: { ...settings.autoBy, [site]: toggle.checked } }));
     name.className = 'name';
     name.textContent = LABEL[site];
     const here = document.createElement('em');
     here.textContent = 'this tab';
+    name.prepend(toggle);
     name.append(here);
     const box = document.createElement('div');
     box.className = 'stepper';
@@ -457,19 +469,24 @@ function buildSteps() {
     box.append(down, input, up);
     row.append(name, box);
     ui.siteSteps.append(row);
-    steps[site] = { row, down, input, up };
+    steps[site] = { row, down, input, up, toggle };
     wireStepper(site);
   }
 }
 
 function renderEvery() {
   buildSteps();
+  ui.autoAttach.checked = settings.autoAttach !== false;
   for (const site of STEP_SITES) {
     const s = steps[site];
     const n = everyFor(site);
     if (document.activeElement !== s.input && !s.holding) s.input.value = String(n);
-    s.down.disabled = n <= EVERY_MIN;
-    s.up.disabled = n >= EVERY_MAX;
+    s.toggle.checked = settings.autoBy?.[site] !== false;
+    s.toggle.disabled = !ui.autoAttach.checked;
+    const manual = s.toggle.disabled || !s.toggle.checked;
+    s.input.disabled = manual;
+    s.down.disabled = manual || n <= EVERY_MIN;
+    s.up.disabled = manual || n >= EVERY_MAX;
     s.row.classList.toggle('here', site === tabSite);
   }
   const suggested = STEP_SITES.every((site) => everyFor(site) === SITE_EVERY[site]);
@@ -842,6 +859,8 @@ ui.anchor.addEventListener('click', async () => {
   const out = await ask('anchorNow');
   if (out && out.ok && out.how === 'already there') {
     setStatus('An anchor is already on your next message.', 'good');
+  } else if (out?.unconfirmed) {
+    setStatus('Check your message box before retrying. The upload may still be processing.', 'bad');
   } else if (out && out.ok) {
     setStatus(`Attached ${out.count} exchanges. Type your message and send.`, 'good');
   } else {

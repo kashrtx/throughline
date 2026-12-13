@@ -121,7 +121,7 @@
     wrap.style.bottom = bottom + 'px';
   }
 
-  function update({ logged, since, every, enabled, visible, waiting, paused }) {
+  function update({ logged, since, every, enabled, visible, waiting, manual, paused }) {
     if (hiddenForSession || !visible) {
       if (host) host.style.display = 'none';
       return;
@@ -133,6 +133,11 @@
     if (!enabled) {
       label.textContent = 'Throughline paused';
       pill.title = 'Logging is off. Open Throughline to switch it back on.';
+      return;
+    }
+    if (manual && !waiting) {
+      label.textContent = `${logged} logged · tap to attach`;
+      pill.title = 'Manual mode. Attach a checkpoint to your next message.';
       return;
     }
     if (paused && !waiting) {

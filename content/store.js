@@ -19,6 +19,8 @@
 
   const DEFAULTS = {
     enabled: true,
+    autoAttach: true,
+    autoBy: {},
     every: 8,             // exchanges between anchors, unless a site has its own
     everyBy: {},          // per site: { gemini: 8, chatgpt: 10, claude: 20 }
     nameIndex: true,      // list recurring names at the top of each file

@@ -31,7 +31,9 @@
       if (!role(node) || node.matches(EDITOR + ', ' + CONTROL) || node.closest(SHELL) ||
           (composer && (composer.contains(node) || node.contains(composer)))) continue;
       // Ignore role markers inside a message body, such as quoted HTML.
-      if (!nodes.some((entry) => entry.contains(node))) nodes.push(node);
+      // querySelectorAll is in document order, so only the latest accepted
+      // message can contain this one, even in a very long transcript.
+      if (!nodes.at(-1)?.contains(node)) nodes.push(node);
     }
     return nodes;
   }
@@ -59,13 +61,17 @@
     return fallback;
   }
 
+  function usable(editor) {
+    return editor && C.visible(editor) && !editor.matches(':disabled, [readonly], [aria-readonly="true"], [aria-disabled="true"], [contenteditable="false"]') &&
+      !editor.closest('[role="search"], [role="log"], nav, [role="navigation"]');
+  }
+
   function discoverEditor() {
     let best = null;
     let high = 0;
     let tied = false;
     for (const editor of document.querySelectorAll(EDITOR)) {
-      if (!C.visible(editor) || editor.closest(SHELL + ', [role="search"], [role="log"]') ||
-          editor.matches(':disabled, [readonly], [aria-readonly="true"]')) continue;
+      if (!usable(editor) || editor.closest(SHELL)) continue;
       const region = findRegion(editor);
       if (!region) continue;
       const evidence = controls(region).filter((b) => !editor.contains(b) && C.visible(b));
@@ -113,13 +119,13 @@
 
     function surface() {
       refresh();
-      if (layout && layout.region.isConnected && layout.region.contains(layout.editor) && C.visible(layout.editor)) return layout;
+      if (layout && layout.region.isConnected && layout.region.contains(layout.editor) && usable(layout.editor)) return layout;
       if (layout) { layout = null; nextProbe = 0; epoch++; }
       if (Date.now() < nextProbe) return null;
       nextProbe = Date.now() + 2000;
       const editor = native.composer();
       const region = editor && (native.composerRegion() || findRegion(editor));
-      layout = editor && region ? { editor, region } : discoverEditor();
+      layout = usable(editor) && region && region.contains(editor) ? { editor, region } : discoverEditor();
       return layout;
     }
 

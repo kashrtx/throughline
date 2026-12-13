@@ -34,8 +34,8 @@ Python/zlib toolchain; timestamps and file permissions are fixed.
 3. Create and push an exact version tag, for example:
 
    ```sh
-   git tag v4.3.0
-   git push origin v4.3.0
+   git tag v4.4.0
+   git push origin v4.4.0
    ```
 
 The **Release Chrome and Firefox** workflow checks out that tag, runs the syntax,
